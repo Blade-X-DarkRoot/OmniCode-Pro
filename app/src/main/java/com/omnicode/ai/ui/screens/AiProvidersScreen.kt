@@ -22,9 +22,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import com.omnicode.ai.runtime.BackupManager
 import com.omnicode.ai.runtime.ComboPresets
 import com.omnicode.ai.runtime.LinuxRuntimeManager
 import com.omnicode.ai.runtime.SecureStore
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState as rememberHScrollState
 import androidx.compose.material.icons.Icons
@@ -49,6 +55,43 @@ fun AiProvidersScreen(runtime: LinuxRuntimeManager) {
     var showApiKey by remember { mutableStateOf(false) }
     var model by remember { mutableStateOf(prefs.getString("model", "auto/best-coding") ?: "auto/best-coding") }
     var statusMsg by remember { mutableStateOf("") }
+    var backupPassword by remember { mutableStateOf("") }
+    var backupBusy by remember { mutableStateOf(false) }
+
+    val exportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        if (uri != null) {
+            backupBusy = true
+            scope.launch {
+                val out = context.contentResolver.openOutputStream(uri)
+                statusMsg = if (out == null) "ফাইলটা তৈরি করা যায়নি।"
+                else BackupManager.export(context, runtime, out, backupPassword).message
+                backupBusy = false
+            }
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            backupBusy = true
+            scope.launch {
+                val input = context.contentResolver.openInputStream(uri)
+                val result = if (input == null) null
+                else BackupManager.import(context, runtime, input, backupPassword)
+                statusMsg = result?.message ?: "ফাইলটা খোলা যায়নি।"
+                if (result?.ok == true) {
+                    // Refresh the fields above from the restored settings.
+                    useLocalOmniRoute = prefs.getBoolean("use_omniroute", true)
+                    customEndpoint = prefs.getString("custom_endpoint", "") ?: ""
+                    model = prefs.getString("model", "auto/best-coding") ?: "auto/best-coding"
+                    apiKey = SecureStore.getApiKey(context)
+                }
+                backupBusy = false
+            }
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -190,6 +233,51 @@ fun AiProvidersScreen(runtime: LinuxRuntimeManager) {
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("Save & Sync OpenCode Config") }
+
+                HorizontalDivider()
+
+                Text("সেটআপ ব্যাকআপ ও রিস্টোর", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "Provider connection, combo আর API key এক ফাইলে ব্যাকআপ রাখো। " +
+                        "অ্যাপ নতুন করে ইনস্টল/বিল্ড করলে রিস্টোর করলেই আগের সেটআপ ফিরে আসবে, " +
+                        "আবার provider connect করতে হবে না।",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                OutlinedTextField(
+                    value = backupPassword,
+                    onValueChange = { backupPassword = it },
+                    label = { Text("ব্যাকআপ পাসওয়ার্ড (ঐচ্ছিক)") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    supportingText = {
+                        Text("পাসওয়ার্ড দিলে ফাইল এনক্রিপ্ট হবে—ভুলে গেলে রিস্টোর করা যাবে না। পাসওয়ার্ড ছাড়া ফাইলের ভেতরে API key থাকে, তাই ফাইলটা কারো সঙ্গে শেয়ার করো না।")
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
+                            val ext = if (backupPassword.isEmpty()) "zip" else "omcbak"
+                            exportLauncher.launch("omnicode-backup-$stamp.$ext")
+                        },
+                        enabled = !backupBusy,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("ব্যাকআপ নাও") }
+                    OutlinedButton(
+                        onClick = { importLauncher.launch(arrayOf("*/*")) },
+                        enabled = !backupBusy,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("রিস্টোর করো") }
+                }
+                if (backupBusy) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp))
+                        Text("কাজ চলছে… OmniRoute বন্ধ/চালু হতে একটু সময় লাগতে পারে।")
+                    }
+                }
 
                 if (statusMsg.isNotEmpty()) {
                     Text(statusMsg, color = MaterialTheme.colorScheme.secondary)
