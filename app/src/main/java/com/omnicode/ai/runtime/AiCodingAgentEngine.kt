@@ -53,6 +53,9 @@ class AiCodingAgentEngine(
         return targetFile
     }
 
+    /** Real phone folder the agent works in (mounted as /workspace in Ubuntu). */
+    fun workspaceDisplayPath(): String = runtime.workspaceDir.absolutePath
+
     /** True when a previous OpenCode session exists to continue. */
     fun hasSession(): Boolean = !prefs.getString(SESSION_KEY, null).isNullOrBlank()
 
@@ -123,7 +126,12 @@ class AiCodingAgentEngine(
         val promptPath = runtime.writeGuestTmpFile("omnicode_prompt.txt", userPrompt)
 
         val sessionId = prefs.getString(SESSION_KEY, null)?.takeIf { it.isNotBlank() }
-        val safeModel = modelOverride?.filter { it.isLetterOrDigit() || it in "/._-:" }
+        // Auto task routing: pick the user's plan/code/fast/vision combo
+        // by mode and prompt, instead of one model doing everything.
+        val routedModel = if (modelOverride == ComboPresets.AUTO_TASK) {
+            routeTaskCombo(userPrompt, mode)
+        } else modelOverride
+        val safeModel = routedModel?.filter { it.isLetterOrDigit() || it in "/._-:" }
             ?.takeIf { it.isNotBlank() }
         val args = StringBuilder("opencode run --format json")
         if (mode == AgentMode.PLAN) args.append(" --agent plan")
@@ -133,7 +141,8 @@ class AiCodingAgentEngine(
 
         emit(
             AgentEvent.Status(
-                if (mode == AgentMode.PLAN) "Plan মোডে ভাবছে..." else "OpenCode এজেন্ট কাজ করছে..."
+                (if (mode == AgentMode.PLAN) "Plan মোডে ভাবছে..." else "OpenCode এজেন্ট কাজ করছে...") +
+                    (safeModel?.let { " (কম্বো: $it)" } ?: "")
             )
         )
 
@@ -252,6 +261,24 @@ class AiCodingAgentEngine(
         lastRunCanRevert = false
         return if (result.isSuccess) "↩️ Checkpoint-এ ফিরিয়ে নেওয়া হয়েছে। সব বদল মুছে গেছে।"
         else "⚠️ Revert করা যায়নি (Exit ${result.exitCode})"
+    }
+
+    /**
+     * Chooses one of the user's task combos:
+     * Plan mode -> plan, image/screenshot prompts -> vision,
+     * short naming/summary/translate prompts -> fast, everything else -> code.
+     */
+    private fun routeTaskCombo(prompt: String, mode: AgentMode): String {
+        val p = prompt.lowercase()
+        val visionWords = listOf("screenshot", "স্ক্রিনশট", "ছবি", "image", "photo", "ফটো", "ui দেখে")
+        if (visionWords.any { p.contains(it) }) return "vision"
+        if (mode == AgentMode.PLAN) return "plan"
+        val fastWords = listOf(
+            "নাম দাও", "rename", "সারাংশ", "summary", "summarize",
+            "ছোট করে", "translate", "অনুবাদ", "টাইটেল", "title"
+        )
+        if (prompt.length <= 80 && fastWords.any { p.contains(it) }) return "fast"
+        return "code"
     }
 
     private fun toolDetail(state: JSONObject?): String {
