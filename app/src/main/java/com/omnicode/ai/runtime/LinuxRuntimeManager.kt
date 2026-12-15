@@ -485,11 +485,17 @@ class LinuxRuntimeManager(private val context: Context) {
                     .removeSuffix("/chat/completions")
             }
             val apiKey = SecureStore.getApiKey(context).ifBlank { "omniroute-local-key" }
-            val model = prefs.getString("model", "auto/best-coding").orEmpty().ifBlank { "auto/best-coding" }
+            val rawModel = prefs.getString("model", "auto/best-coding").orEmpty().ifBlank { "auto/best-coding" }
+            // Auto task routing is resolved per run by the engine; the
+            // config's default model is the code combo.
+            val model = if (rawModel == ComboPresets.AUTO_TASK) "code" else rawModel
 
             val configJson = JSONObject().apply {
                 put("\$schema", "https://opencode.ai/config.json")
                 put("model", "omniroute/$model")
+                // OpenCode uses the small model for titles/summaries:
+                // route those to the user's fast combo.
+                put("small_model", "omniroute/fast")
                 put("provider", JSONObject().apply {
                     put("omniroute", JSONObject().apply {
                         put("npm", "@ai-sdk/openai-compatible")
