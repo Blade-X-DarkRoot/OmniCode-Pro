@@ -40,3 +40,11 @@ The workflow builds the AI bundle on `ubuntu-24.04-arm` and the APK on `ubuntu-l
 - API key is stored encrypted with an Android Keystore AES-GCM key (legacy plain-text keys are migrated and wiped); the key field is masked with a show/hide toggle.
 - Removed WebView remote debugging from the OmniRoute dashboard.
 - Version bumped to 5.1.0 / versionCode 6.
+
+## Setup backup & restore (5.2.0)
+
+- New "সেটআপ ব্যাকআপ ও রিস্টোর" section on the OmniRoute screen: export the whole OmniRoute setup (provider connections, combos, API keys, settings) to a single file the user picks via the system file picker, and restore it after a reinstall/rebuild instead of reconnecting every provider.
+- Backup contents: the gateway data dir `~/.omniroute` (storage.sqlite + .env with STORAGE_ENCRYPTION_KEY; logs/call archives skipped), the synced OpenCode config, and app settings + API key in a manifest.
+- Export stops OmniRoute first so SQLite flushes its WAL (a live copy could be corrupt), then restarts it. Restore validates the file, replaces the data dir while stopped, restores settings/API key, re-syncs the OpenCode config, and starts OmniRoute.
+- Optional password: AES-GCM encryption (PBKDF2, 120k iterations) producing a `.omcbak` file; without a password it is a plain zip and the UI warns that it contains API keys and must be kept private.
+- Version bumped to 5.2.0 / versionCode 7.
