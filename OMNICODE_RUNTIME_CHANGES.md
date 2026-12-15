@@ -48,3 +48,11 @@ The workflow builds the AI bundle on `ubuntu-24.04-arm` and the APK on `ubuntu-l
 - Export stops OmniRoute first so SQLite flushes its WAL (a live copy could be corrupt), then restarts it. Restore validates the file, replaces the data dir while stopped, restores settings/API key, re-syncs the OpenCode config, and starts OmniRoute.
 - Optional password: AES-GCM encryption (PBKDF2, 120k iterations) producing a `.omcbak` file; without a password it is a plain zip and the UI warns that it contains API keys and must be kept private.
 - Version bumped to 5.2.0 / versionCode 7.
+
+## Auto task routing (5.3.0)
+
+- The user's four OmniRoute task combos (plan/code/fast/vision, Priority strategy) are now first-class in the app: they appear in the model picker and are registered in the generated OpenCode config.
+- New "Auto Task Routing" model choice (default for fresh installs): Plan mode runs the `plan` combo, image/screenshot prompts run `vision`, short naming/summary/translate prompts run `fast`, and everything else runs `code`. The status line shows which combo was picked. Picking any other preset disables routing for that run.
+- OpenCode's `small_model` (titles/summaries) is set to the `fast` combo.
+- Version bumped to 5.3.0 / versionCode 8.
+- Agent screen now shows an info card with the real workspace folder path and the active combo, stamps every message with its combo and time, and keeps the last 200 messages of history across restarts.
