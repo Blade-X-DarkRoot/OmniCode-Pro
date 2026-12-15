@@ -58,3 +58,8 @@ The workflow builds the AI bundle on `ubuntu-24.04-arm` and the APK on `ubuntu-l
 - Agent screen now shows an info card with the real workspace folder path and the active combo, stamps every message with its combo and time, and keeps the last 200 messages of history across restarts.
 
 <!-- rebuild trigger: runs 11-12 failed in APK step after run 10 succeeded with same code -->
+
+## Backup restore fix (5.3.1)
+
+- Root cause of empty restore: stopping OmniRoute only killed the PRoot wrapper; the Node gateway could survive, keep the port, and overwrite the restored database. Backup/restore now waits until port 20128 is really closed (killing the gateway inside the guest if needed) and aborts instead of silently restoring into a live gateway.
+- Backup and restore messages now report how many provider connections and combos are in the file; restoring an empty backup is refused with an explanation instead of wiping the current setup.
