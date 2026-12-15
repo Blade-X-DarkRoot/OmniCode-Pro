@@ -561,6 +561,31 @@ class LinuxRuntimeManager(private val context: Context) {
         appendLog("[OmniRoute] Warning: Port 20128 did not respond within 45s. Check logs above.")
     }
 
+    /**
+     * Stops the gateway and waits until port 20128 is really closed.
+     * destroy() only kills the PRoot wrapper; the Node child can survive
+     * and keep serving (and rewriting) the old database, which silently
+     * broke backup restore. Returns true when the port is closed.
+     */
+    suspend fun stopOmniRouteAndWait(): Boolean = withContext(Dispatchers.IO) {
+        stopOmniRoute()
+        repeat(20) {
+            if (!isPortOpen("127.0.0.1", 20128)) return@withContext true
+            delay(500)
+        }
+        // Wrapper died but Node survived: kill it inside the guest.
+        appendLog("[OmniRoute] Port still open after stop; killing gateway process...")
+        runCatching {
+            executeInUbuntu("pkill -9 -f omniroute 2>/dev/null; sleep 1; echo killed")
+        }
+        repeat(20) {
+            if (!isPortOpen("127.0.0.1", 20128)) return@withContext true
+            delay(500)
+        }
+        appendLog("[OmniRoute] Warning: gateway still responding after kill.")
+        false
+    }
+
     fun stopOmniRoute() {
         try {
             omniRouteProcess?.destroy()
