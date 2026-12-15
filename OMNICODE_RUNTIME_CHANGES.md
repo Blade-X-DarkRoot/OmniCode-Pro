@@ -56,3 +56,5 @@ The workflow builds the AI bundle on `ubuntu-24.04-arm` and the APK on `ubuntu-l
 - OpenCode's `small_model` (titles/summaries) is set to the `fast` combo.
 - Version bumped to 5.3.0 / versionCode 8.
 - Agent screen now shows an info card with the real workspace folder path and the active combo, stamps every message with its combo and time, and keeps the last 200 messages of history across restarts.
+
+<!-- rebuild trigger: runs 11-12 failed in APK step after run 10 succeeded with same code -->
