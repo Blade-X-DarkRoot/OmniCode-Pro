@@ -26,7 +26,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-data class AgentMsg(val role: String, val content: String)
+data class AgentMsg(
+    val role: String,
+    val content: String,
+    val combo: String = "",
+    val time: String = ""
+)
 
 private data class ToolLine(val name: String, val detail: String, val finished: Boolean)
 
@@ -46,7 +51,7 @@ fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
     var mode by remember { mutableStateOf(AgentMode.BUILD) }
     var checkpoint by remember { mutableStateOf(true) }
     var selectedModel by remember {
-        mutableStateOf(prefs.getString("model", "auto/best-coding") ?: "auto/best-coding")
+        mutableStateOf(prefs.getString("model", "auto-task") ?: "auto-task")
     }
     var modelMenuOpen by remember { mutableStateOf(false) }
     var statusLine by remember { mutableStateOf("") }
@@ -84,7 +89,7 @@ fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
 
     fun send(prompt: String) {
         if (prompt.isBlank() || isWorking) return
-        messages.add(AgentMsg("You", prompt))
+        messages.add(AgentMsg("You", prompt, combo = selectedModel, time = nowTime()))
         persist()
         input = ""
         isWorking = true
@@ -113,7 +118,7 @@ fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
                         is AgentEvent.AssistantText -> streamingText = event.text
                         is AgentEvent.Finished -> {
                             streamingText = ""
-                            messages.add(AgentMsg("OpenCode Agent", event.summary))
+                            messages.add(AgentMsg("OpenCode Agent", event.summary, combo = selectedModel, time = nowTime()))
                             lastChangedFiles = event.changedFiles
                             canRevert = event.canRevert
                             persist()
@@ -156,6 +161,27 @@ fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
                 }
             ) {
                 Icon(Icons.Default.Add, contentDescription = "New chat")
+            }
+        }
+
+        // ---- Info: which folder + which combo ----
+        Card(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+            colors = CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceVariant
+            )
+        ) {
+            Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                Text(
+                    "📁 ফোল্ডার: ${agentEngine.workspaceDisplayPath()}",
+                    style = MaterialTheme.typography.bodySmall, maxLines = 2
+                )
+                Text(
+                    "🤖 কম্বো: " + (ComboPresets.presets.firstOrNull { it.modelId == selectedModel }?.label
+                        ?: selectedModel) +
+                        if (isWorking) " (চলছে...)" else "",
+                    style = MaterialTheme.typography.bodySmall
+                )
             }
         }
 
@@ -409,6 +435,16 @@ private fun MessageBubble(msg: AgentMsg) {
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Bold
                 )
+                if (msg.combo.isNotBlank() || msg.time.isNotBlank()) {
+                    Text(
+                        listOf(
+                            if (msg.combo.isNotBlank()) "কম্বো: ${msg.combo}" else "",
+                            msg.time
+                        ).filter { it.isNotBlank() }.joinToString("  •  "),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Spacer(Modifier.height(4.dp))
                 if (isUser) {
                     Text(msg.content, style = MaterialTheme.typography.bodyMedium)
@@ -424,6 +460,10 @@ private fun MessageBubble(msg: AgentMsg) {
 
 private fun chatFile(context: Context) = File(context.filesDir, "agent_chat.json")
 
+private fun nowTime(): String =
+    java.text.SimpleDateFormat("dd MMM, hh:mm a", java.util.Locale.ENGLISH)
+        .format(java.util.Date())
+
 private fun loadChat(context: Context): List<AgentMsg> {
     return try {
         val file = chatFile(context)
@@ -432,7 +472,12 @@ private fun loadChat(context: Context): List<AgentMsg> {
         val list = mutableListOf<AgentMsg>()
         for (i in 0 until array.length()) {
             val obj = array.getJSONObject(i)
-            list.add(AgentMsg(obj.optString("role"), obj.optString("content")))
+            list.add(
+                AgentMsg(
+                    obj.optString("role"), obj.optString("content"),
+                    obj.optString("combo"), obj.optString("time")
+                )
+            )
         }
         if (list.isEmpty()) listOf(AgentMsg("OpenCode Agent", WELCOME)) else list
     } catch (e: Exception) {
@@ -443,8 +488,11 @@ private fun loadChat(context: Context): List<AgentMsg> {
 private fun saveChat(context: Context, messages: List<AgentMsg>) {
     try {
         val array = JSONArray()
-        messages.takeLast(100).forEach { msg ->
-            array.put(JSONObject().put("role", msg.role).put("content", msg.content))
+        messages.takeLast(200).forEach { msg ->
+            array.put(
+                JSONObject().put("role", msg.role).put("content", msg.content)
+                    .put("combo", msg.combo).put("time", msg.time)
+            )
         }
         chatFile(context).writeText(array.toString())
     } catch (_: Exception) {
