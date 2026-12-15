@@ -1,6 +1,7 @@
 package com.omnicode.ai.runtime
 
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -70,11 +71,14 @@ object BackupManager {
         // Stop the gateway first so SQLite flushes its WAL into the main
         // file; copying a live database can produce a corrupt backup.
         val wasRunning = runtime.isOmniRouteRunning.value
-        if (wasRunning) {
-            runtime.stopOmniRoute()
-            delay(1000)
+        if (wasRunning && !runtime.stopOmniRouteAndWait()) {
+            return@withContext Result(
+                false,
+                "OmniRoute বন্ধ করা যাচ্ছে না, তাই ব্যাকআপ নেওয়া হয়নি। অ্যাপটা বন্ধ করে আবার খুলে চেষ্টা করো।"
+            )
         }
         try {
+            val counts = countProvidersCombos(File(dataDir, "storage.sqlite"))
             val prefs = context.getSharedPreferences("omnicode_keys", Context.MODE_PRIVATE)
             val manifest = JSONObject().apply {
                 put("format", 1)
@@ -83,6 +87,8 @@ object BackupManager {
                 put("customEndpoint", prefs.getString("custom_endpoint", "") ?: "")
                 put("model", prefs.getString("model", "auto/best-coding") ?: "auto/best-coding")
                 put("apiKey", SecureStore.getApiKey(context))
+                put("providerCount", counts.first)
+                put("comboCount", counts.second)
             }
             val zipBytes = ByteArrayOutputStream().also { baos ->
                 ZipOutputStream(baos).use { zip ->
@@ -102,7 +108,7 @@ object BackupManager {
             out.use { it.write(payload) }
             Result(
                 true,
-                "ব্যাকআপ তৈরি হয়েছে (${payload.size / 1024} KB)। ফাইলটা নিরাপদ জায়গায় রাখো—এর ভেতরে তোমার API key আছে।"
+                "ব্যাকআপ তৈরি হয়েছে (${payload.size / 1024} KB) — ${counts.first}টি provider connection আর ${counts.second}টি combo সেভ হয়েছে। ফাইলটা নিরাপদ জায়গায় রাখো—এর ভেতরে তোমার API key আছে।"
             )
         } catch (e: Exception) {
             Result(false, "ব্যাকআপ তৈরি করা যায়নি: ${e.message}")
@@ -145,12 +151,22 @@ object BackupManager {
             }
             val manifest = JSONObject(manifestFile.readText())
             val hasEnv = File(restoredData, ".env").exists()
+            val counts = countProvidersCombos(File(restoredData, "storage.sqlite"))
+            if (counts.first == 0 && counts.second == 0) {
+                return@withContext Result(
+                    false,
+                    "এই ব্যাকআপ ফাইলে কোনো provider বা combo নেই—সম্ভবত ব্যাকআপটা খালি সেটআপ থেকে নেওয়া হয়েছিল। আগের সেটআপ থাকা অবস্থায় নতুন করে ব্যাকআপ নাও।"
+                )
+            }
 
-            // Replace the live data dir while the gateway is stopped.
-            val wasRunning = runtime.isOmniRouteRunning.value
-            if (wasRunning) {
-                runtime.stopOmniRoute()
-                delay(1000)
+            // Replace the live data dir only once the gateway is really
+            // stopped; a surviving gateway process would overwrite the
+            // restored database with its in-memory/empty state.
+            if (!runtime.stopOmniRouteAndWait()) {
+                return@withContext Result(
+                    false,
+                    "OmniRoute বন্ধ করা যাচ্ছে না, তাই রিস্টোর করা হয়নি। অ্যাপটা পুরোপুরি বন্ধ করে আবার খুলে রিস্টোর করো।"
+                )
             }
             val dataDir = omniDataDir(context)
             dataDir.deleteRecursively()
@@ -181,6 +197,35 @@ object BackupManager {
             Result(false, "রিস্টোর করা যায়নি: ${e.message}")
         } finally {
             tmpDir.deleteRecursively()
+        }
+    }
+
+    /** Counts provider-connection and combo rows in the OmniRoute DB. */
+    private fun countProvidersCombos(dbFile: File): Pair<Int, Int> {
+        return try {
+            val db = SQLiteDatabase.openDatabase(
+                dbFile.absolutePath, null, SQLiteDatabase.OPEN_READONLY
+            )
+            db.use {
+                val tables = mutableListOf<String>()
+                it.rawQuery(
+                    "SELECT name FROM sqlite_master WHERE type='table'", null
+                ).use { c -> while (c.moveToNext()) tables.add(c.getString(0)) }
+                fun countLike(vararg needles: String): Int {
+                    var total = 0
+                    for (t in tables) {
+                        if (needles.any { n -> t.lowercase().contains(n) }) {
+                            it.rawQuery("SELECT COUNT(*) FROM \"$t\"", null).use { c ->
+                                if (c.moveToFirst()) total += c.getInt(0)
+                            }
+                        }
+                    }
+                    return total
+                }
+                countLike("provider", "connection", "account") to countLike("combo")
+            }
+        } catch (e: Exception) {
+            -1 to -1
         }
     }
 
