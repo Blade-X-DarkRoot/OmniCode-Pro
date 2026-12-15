@@ -1,0 +1,452 @@
+package com.omnicode.ai.ui.screens
+
+import android.content.Context
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.omnicode.ai.runtime.AgentEvent
+import com.omnicode.ai.runtime.AgentMode
+import com.omnicode.ai.runtime.AiCodingAgentEngine
+import com.omnicode.ai.runtime.ComboPresets
+import com.omnicode.ai.ui.components.MarkdownText
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+
+data class AgentMsg(val role: String, val content: String)
+
+private data class ToolLine(val name: String, val detail: String, val finished: Boolean)
+
+private const val WELCOME =
+    "আমি আপনার /workspace প্রজেক্টে সরাসরি OpenCode CLI এবং OmniRoute মডেল ব্যবহার করে কাজ করার জন্য প্রস্তুত।\n\n" +
+        "কী প্রজেক্ট তৈরি বা এডিট করতে হবে লিখুন। Plan মোডে আগে পরিকল্পনা দেখাব, Build মোডে সরাসরি কোড লিখব।"
+
+@Composable
+fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("omnicode_keys", Context.MODE_PRIVATE) }
+    val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+
+    var input by remember { mutableStateOf("") }
+    var isWorking by remember { mutableStateOf(false) }
+    var mode by remember { mutableStateOf(AgentMode.BUILD) }
+    var checkpoint by remember { mutableStateOf(true) }
+    var selectedModel by remember {
+        mutableStateOf(prefs.getString("model", "auto/best-coding") ?: "auto/best-coding")
+    }
+    var modelMenuOpen by remember { mutableStateOf(false) }
+    var statusLine by remember { mutableStateOf("") }
+    var streamingText by remember { mutableStateOf("") }
+    var elapsedSec by remember { mutableStateOf(0) }
+    var lastChangedFiles by remember { mutableStateOf<List<String>>(emptyList()) }
+    var canRevert by remember { mutableStateOf(false) }
+    var showRevertConfirm by remember { mutableStateOf(false) }
+
+    val messages = remember {
+        mutableStateListOf<AgentMsg>().apply { addAll(loadChat(context)) }
+    }
+    val toolLines = remember { mutableStateListOf<ToolLine>() }
+
+    fun persist() = saveChat(context, messages)
+
+    // Elapsed timer while the agent works.
+    LaunchedEffect(isWorking) {
+        if (isWorking) {
+            elapsedSec = 0
+            while (isWorking) {
+                delay(1000)
+                elapsedSec++
+            }
+        }
+    }
+
+    val extraItems = (if (isWorking) 1 else 0) +
+        (if (streamingText.isNotBlank()) 1 else 0) +
+        (if (lastChangedFiles.isNotEmpty()) 1 else 0)
+    LaunchedEffect(messages.size, streamingText, toolLines.size, extraItems) {
+        val total = messages.size + extraItems
+        if (total > 0) listState.animateScrollToItem(total - 1)
+    }
+
+    fun send(prompt: String) {
+        if (prompt.isBlank() || isWorking) return
+        messages.add(AgentMsg("You", prompt))
+        persist()
+        input = ""
+        isWorking = true
+        statusLine = "শুরু হচ্ছে..."
+        streamingText = ""
+        toolLines.clear()
+        lastChangedFiles = emptyList()
+        canRevert = false
+        scope.launch {
+            try {
+                agentEngine.runAgentTask(
+                    userPrompt = prompt,
+                    mode = mode,
+                    modelOverride = selectedModel,
+                    checkpoint = checkpoint
+                ) { event ->
+                    when (event) {
+                        is AgentEvent.Status -> statusLine = event.text
+                        is AgentEvent.Tool -> {
+                            val line = ToolLine(event.name, event.detail, event.finished)
+                            val existing = toolLines.indexOfLast {
+                                it.name == event.name && it.detail == event.detail && !it.finished
+                            }
+                            if (existing >= 0) toolLines[existing] = line else toolLines.add(line)
+                        }
+                        is AgentEvent.AssistantText -> streamingText = event.text
+                        is AgentEvent.Finished -> {
+                            streamingText = ""
+                            messages.add(AgentMsg("OpenCode Agent", event.summary))
+                            lastChangedFiles = event.changedFiles
+                            canRevert = event.canRevert
+                            persist()
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                messages.add(AgentMsg("Error", "${e.message}"))
+                persist()
+            } finally {
+                isWorking = false
+                statusLine = ""
+            }
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 8.dp)) {
+        // ---- Header ----
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.SmartToy, contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(8.dp))
+                Text("OpenCode Agent", style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold)
+            }
+            IconButton(
+                enabled = !isWorking,
+                onClick = {
+                    agentEngine.newSession()
+                    messages.clear()
+                    messages.add(AgentMsg("OpenCode Agent", WELCOME))
+                    lastChangedFiles = emptyList()
+                    canRevert = false
+                    persist()
+                }
+            ) {
+                Icon(Icons.Default.Add, contentDescription = "New chat")
+            }
+        }
+
+        // ---- Controls: mode, model combo, checkpoint ----
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FilterChip(
+                selected = mode == AgentMode.BUILD,
+                onClick = { mode = AgentMode.BUILD },
+                label = { Text("Build") },
+                leadingIcon = { Icon(Icons.Default.Build, null, Modifier.size(16.dp)) }
+            )
+            FilterChip(
+                selected = mode == AgentMode.PLAN,
+                onClick = { mode = AgentMode.PLAN },
+                label = { Text("Plan") },
+                leadingIcon = { Icon(Icons.Default.Lightbulb, null, Modifier.size(16.dp)) }
+            )
+            Box {
+                AssistChip(
+                    onClick = { modelMenuOpen = true },
+                    label = {
+                        Text(
+                            ComboPresets.presets.firstOrNull { it.modelId == selectedModel }?.label
+                                ?: selectedModel,
+                            maxLines = 1
+                        )
+                    },
+                    trailingIcon = { Icon(Icons.Default.ArrowDropDown, null, Modifier.size(16.dp)) }
+                )
+                DropdownMenu(expanded = modelMenuOpen, onDismissRequest = { modelMenuOpen = false }) {
+                    ComboPresets.presets.forEach { preset ->
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text(preset.label)
+                                    Text(preset.hint, style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            },
+                            onClick = {
+                                selectedModel = preset.modelId
+                                prefs.edit().putString("model", preset.modelId).apply()
+                                modelMenuOpen = false
+                            }
+                        )
+                    }
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Switch(checked = checkpoint, onCheckedChange = { checkpoint = it },
+                modifier = Modifier.height(32.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Checkpoint (git) — রানের আগে সেভ, পরে Revert করা যাবে",
+                style = MaterialTheme.typography.bodySmall)
+        }
+
+        // ---- Chat ----
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(vertical = 8.dp)
+        ) {
+            items(messages) { msg ->
+                MessageBubble(msg)
+            }
+
+            if (streamingText.isNotBlank()) {
+                item {
+                    MessageBubble(AgentMsg("OpenCode Agent", streamingText))
+                }
+            }
+
+            if (isWorking) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant
+                        )
+                    ) {
+                        Column(Modifier.padding(12.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    statusLine.ifBlank { "কাজ করছে..." } + "  (${elapsedSec}s)",
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            }
+                            toolLines.takeLast(6).forEach { tool ->
+                                Spacer(Modifier.height(6.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        if (tool.finished) Icons.Default.CheckCircle
+                                        else Icons.Default.HourglassEmpty,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp),
+                                        tint = if (tool.finished)
+                                            MaterialTheme.colorScheme.secondary
+                                        else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        tool.name + if (tool.detail.isNotBlank()) " — ${tool.detail}" else "",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (lastChangedFiles.isNotEmpty()) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant
+                        )
+                    ) {
+                        Column(Modifier.padding(12.dp)) {
+                            Text(
+                                "বদলানো ফাইল (${lastChangedFiles.size})",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            lastChangedFiles.take(12).forEach { file ->
+                                Text("• $file", style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (lastChangedFiles.size > 12) {
+                                Text("…আরও ${lastChangedFiles.size - 12}টি",
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (canRevert) {
+                                Spacer(Modifier.height(8.dp))
+                                OutlinedButton(onClick = { showRevertConfirm = true }) {
+                                    Icon(Icons.Default.Undo, null, Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("সব বদল ফিরিয়ে নাও (Revert)")
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ---- Quick prompts for a fresh chat ----
+        if (messages.size <= 1 && !isWorking) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AssistChip(onClick = { send("আমার প্রজেক্টটা দেখে বলো এটা কী এবং কোথায় উন্নতি করা যায়") },
+                    label = { Text("প্রজেক্ট বিশ্লেষণ") })
+                AssistChip(onClick = { send("একটা নতুন Python প্রজেক্ট বানাও যেটা একটা টু-ডু লিস্ট অ্যাপ") },
+                    label = { Text("নতুন প্রজেক্ট") })
+                AssistChip(onClick = { send("প্রজেক্টে কোনো বাগ আছে কিনা খুঁজে ঠিক করো") },
+                    label = { Text("বাগ ঠিক করো") })
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+
+        // ---- Input ----
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Bottom
+        ) {
+            OutlinedTextField(
+                value = input,
+                onValueChange = { input = it },
+                modifier = Modifier.weight(1f),
+                placeholder = { Text("কী বানাতে বা ঠিক করতে হবে লিখুন...") },
+                maxLines = 4,
+                shape = RoundedCornerShape(20.dp)
+            )
+            Spacer(Modifier.width(8.dp))
+            if (isWorking) {
+                FilledIconButton(
+                    onClick = { agentEngine.stopCurrentTask() },
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.error
+                    )
+                ) {
+                    Icon(Icons.Default.Stop, contentDescription = "Stop agent")
+                }
+            } else {
+                FilledIconButton(
+                    onClick = { send(input) },
+                    enabled = input.isNotBlank()
+                ) {
+                    Icon(Icons.Default.Send, contentDescription = "Run OpenCode")
+                }
+            }
+        }
+    }
+
+    if (showRevertConfirm) {
+        AlertDialog(
+            onDismissRequest = { showRevertConfirm = false },
+            title = { Text("সব বদল ফিরিয়ে নেবেন?") },
+            text = { Text("Checkpoint-এর পর এজেন্ট যা যা বদলেছে বা নতুন বানিয়েছে, সব মুছে আগের অবস্থায় ফিরে যাবে।") },
+            confirmButton = {
+                TextButton(onClick = {
+                    showRevertConfirm = false
+                    scope.launch {
+                        val msg = agentEngine.revertLastRun()
+                        messages.add(AgentMsg("OpenCode Agent", msg))
+                        lastChangedFiles = emptyList()
+                        canRevert = false
+                        persist()
+                    }
+                }) { Text("হ্যাঁ, Revert করো") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRevertConfirm = false }) { Text("না") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun MessageBubble(msg: AgentMsg) {
+    val isUser = msg.role == "You"
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
+    ) {
+        Card(
+            modifier = Modifier.fillMaxWidth(if (isUser) 0.85f else 1f),
+            shape = RoundedCornerShape(
+                topStart = 16.dp, topEnd = 16.dp,
+                bottomStart = if (isUser) 16.dp else 4.dp,
+                bottomEnd = if (isUser) 4.dp else 16.dp
+            ),
+            colors = CardDefaults.cardColors(
+                containerColor = if (isUser)
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                else MaterialTheme.colorScheme.surface
+            )
+        ) {
+            Column(Modifier.padding(12.dp)) {
+                Text(
+                    if (isUser) "আপনি" else msg.role,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(4.dp))
+                if (isUser) {
+                    Text(msg.content, style = MaterialTheme.typography.bodyMedium)
+                } else {
+                    MarkdownText(msg.content)
+                }
+            }
+        }
+    }
+}
+
+// ---- Chat persistence (survives app restarts) ----
+
+private fun chatFile(context: Context) = File(context.filesDir, "agent_chat.json")
+
+private fun loadChat(context: Context): List<AgentMsg> {
+    return try {
+        val file = chatFile(context)
+        if (!file.exists()) return listOf(AgentMsg("OpenCode Agent", WELCOME))
+        val array = JSONArray(file.readText())
+        val list = mutableListOf<AgentMsg>()
+        for (i in 0 until array.length()) {
+            val obj = array.getJSONObject(i)
+            list.add(AgentMsg(obj.optString("role"), obj.optString("content")))
+        }
+        if (list.isEmpty()) listOf(AgentMsg("OpenCode Agent", WELCOME)) else list
+    } catch (e: Exception) {
+        listOf(AgentMsg("OpenCode Agent", WELCOME))
+    }
+}
+
+private fun saveChat(context: Context, messages: List<AgentMsg>) {
+    try {
+        val array = JSONArray()
+        messages.takeLast(100).forEach { msg ->
+            array.put(JSONObject().put("role", msg.role).put("content", msg.content))
+        }
+        chatFile(context).writeText(array.toString())
+    } catch (_: Exception) {
+    }
+}
