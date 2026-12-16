@@ -84,3 +84,7 @@ The workflow builds the AI bundle on `ubuntu-24.04-arm` and the APK on `ubuntu-l
 
 - The Agent combo picker now loads the user's real combos from OmniRoute (GET /api/combos) and lists them exactly as named in the dashboard, plus Auto Task Routing. Auto routing and defaults now use the dashboard's exact combo name "Code" (capital C) instead of "code".
 - opencode.json now registers all of the user's known combos (learned from OmniRoute / created in the app) in OpenCode's model list, so any combo can be selected and called by name.
+
+## Combo loading fixes (5.3.7)
+
+- Combo fetch now tries the saved API key and then no-auth, refetches every time the picker is opened, and shows the actual load error in the picker instead of silently showing only Auto Task Routing.
