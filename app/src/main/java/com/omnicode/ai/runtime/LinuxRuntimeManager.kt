@@ -509,7 +509,14 @@ class LinuxRuntimeManager(private val context: Context) {
                         put("models", JSONObject().apply {
                             // Register every preset combo/model so the Agent
                             // screen can switch models per run with -m.
-                            ComboPresets.allModelIds(model).forEach { id ->
+                            // Register the user's own combos (learned from
+                            // OmniRoute) so OpenCode can call any of them
+                            // by name, plus the current model.
+                            val knownCombos = prefs.getString("known_combos", "")
+                                .orEmpty().split("\n").map { it.trim() }
+                                .filter { it.isNotEmpty() }
+                            (knownCombos + ComboPresets.allModelIds(model))
+                                .distinct().forEach { id ->
                                 put(id, JSONObject().put("name", id))
                             }
                         })
