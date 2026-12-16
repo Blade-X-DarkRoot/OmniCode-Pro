@@ -274,7 +274,14 @@ fun AiProvidersScreen(runtime: LinuxRuntimeManager) {
                                     runtime, apiKey, newComboName, newComboModels
                                 ) { created ->
                                     model = created
-                                    prefs.edit().putString("model", created).putString("last_combo", created).apply()
+                                    val known = prefs.getString("known_combos", "").orEmpty()
+                                        .split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+                                    prefs.edit().putString("model", created)
+                                        .putString("last_combo", created)
+                                        .putString(
+                                            "known_combos",
+                                            (known + created).distinct().joinToString("\n")
+                                        ).apply()
                                     SecureStore.setApiKey(context, apiKey)
                                     runtime.syncOpenCodeConfig()
                                 }
