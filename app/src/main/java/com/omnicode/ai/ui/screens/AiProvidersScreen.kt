@@ -38,7 +38,13 @@ import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -57,6 +63,9 @@ fun AiProvidersScreen(runtime: LinuxRuntimeManager) {
     var statusMsg by remember { mutableStateOf("") }
     var backupPassword by remember { mutableStateOf("") }
     var backupBusy by remember { mutableStateOf(false) }
+    var newComboName by remember { mutableStateOf("") }
+    var newComboModels by remember { mutableStateOf("") }
+    var comboBusy by remember { mutableStateOf(false) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/octet-stream")
@@ -231,6 +240,65 @@ fun AiProvidersScreen(runtime: LinuxRuntimeManager) {
 
                 HorizontalDivider()
 
+                Text("অ্যাপ থেকেই নতুন কম্বো যোগ করো", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "কম্বোর নাম আর মডেল ID গুলো দিলেই কম্বো তৈরি হয়ে যাবে—ড্যাশবোর্ডে যেতে হবে না। " +
+                        "মডেলগুলো উপরেরটা আগে, fail করলে পরেরটা (Priority)।",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+                OutlinedTextField(
+                    value = newComboName,
+                    onValueChange = { newComboName = it },
+                    label = { Text("কম্বোর নাম (যেমন code, My-Agent-copy)") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = newComboModels,
+                    onValueChange = { newComboModels = it },
+                    label = { Text("মডেল ID গুলো, প্রতি লাইনে একটা") },
+                    placeholder = {
+                        Text("gemini/gemini-3-flash-preview\ngroq/openai/gpt-oss-120b\nnvidia/nvidia/nemotron-3-ultra-550b-a55b")
+                    },
+                    minLines = 3,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            comboBusy = true
+                            scope.launch {
+                                statusMsg = createComboInOmniRoute(
+                                    runtime, apiKey, newComboName, newComboModels
+                                ) { created ->
+                                    model = created
+                                    prefs.edit().putString("model", created).apply()
+                                    SecureStore.setApiKey(context, apiKey)
+                                    runtime.syncOpenCodeConfig()
+                                }
+                                comboBusy = false
+                            }
+                        },
+                        enabled = !comboBusy && newComboName.isNotBlank() && newComboModels.isNotBlank(),
+                        modifier = Modifier.weight(1f)
+                    ) { Text(if (comboBusy) "যোগ হচ্ছে…" else "কম্বো যোগ করো") }
+                    OutlinedButton(
+                        onClick = {
+                            comboBusy = true
+                            scope.launch {
+                                statusMsg = listOmniRouteCombos(runtime, apiKey)
+                                comboBusy = false
+                            }
+                        },
+                        enabled = !comboBusy,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("আমার কম্বোগুলো দেখাও") }
+                }
+
+                HorizontalDivider()
+
                 Text("সেটআপ ব্যাকআপ ও রিস্টোর", style = MaterialTheme.typography.titleMedium)
                 Text(
                     "Provider connection, combo আর API key এক ফাইলে ব্যাকআপ রাখো। " +
@@ -279,5 +347,99 @@ fun AiProvidersScreen(runtime: LinuxRuntimeManager) {
                 }
             }
         }
+    }
+}
+
+
+/** Calls the local OmniRoute management API (same API the dashboard uses). */
+private suspend fun omniRouteApi(
+    runtime: LinuxRuntimeManager,
+    apiKey: String,
+    method: String,
+    path: String,
+    body: JSONObject?
+): Pair<Int, String> = withContext(Dispatchers.IO) {
+    if (!runtime.isOmniRouteRunning.value) runtime.startOmniRoute()
+    val conn = URL("http://127.0.0.1:20128$path").openConnection() as HttpURLConnection
+    conn.requestMethod = method
+    conn.connectTimeout = 15000
+    conn.readTimeout = 30000
+    conn.setRequestProperty("Authorization", "Bearer " + apiKey.ifBlank { "sk_omniroute" })
+    if (body != null) {
+        conn.doOutput = true
+        conn.setRequestProperty("Content-Type", "application/json")
+        conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+    }
+    val code = conn.responseCode
+    val text = try {
+        (if (code in 200..299) conn.inputStream else conn.errorStream)
+            ?.bufferedReader()?.readText().orEmpty()
+    } catch (e: Exception) {
+        ""
+    }
+    code to text
+}
+
+private suspend fun createComboInOmniRoute(
+    runtime: LinuxRuntimeManager,
+    apiKey: String,
+    name: String,
+    modelsText: String,
+    onCreated: (String) -> Unit
+): String {
+    val comboName = name.trim()
+    val modelIds = modelsText.split("\n", ",").map { it.trim() }.filter { it.isNotEmpty() }
+    if (comboName.isEmpty() || modelIds.isEmpty()) return "কম্বোর নাম আর অন্তত একটা মডেল ID দাও।"
+    val targets = JSONArray()
+    modelIds.forEach { id ->
+        val provider = id.substringBefore("/", "")
+        val modelId = id.substringAfter("/", id)
+        targets.put(
+            JSONObject()
+                .put("provider", provider)
+                .put("model", modelId)
+                .put("weight", 1)
+        )
+    }
+    val payload = JSONObject()
+        .put("name", comboName)
+        .put("strategy", "priority")
+        .put("targets", targets)
+        .put("isActive", true)
+    return try {
+        val (code, text) = omniRouteApi(runtime, apiKey, "POST", "/api/combos", payload)
+        if (code in 200..299) {
+            onCreated(comboName)
+            "কম্বো \"$comboName\" যোগ হয়ে গেছে (${modelIds.size}টি মডেল, Priority) আর সেটাই এখন সক্রিয় মডেল। Agent ট্যাবে গিয়ে কাজ দাও।"
+        } else {
+            "কম্বো যোগ করা যায়নি (HTTP $code): " + text.take(300)
+        }
+    } catch (e: Exception) {
+        "কম্বো যোগ করা যায়নি: ${e.message} — OmniRoute চালু আছে কিনা দেখো।"
+    }
+}
+
+private suspend fun listOmniRouteCombos(
+    runtime: LinuxRuntimeManager,
+    apiKey: String
+): String {
+    return try {
+        val (code, text) = omniRouteApi(runtime, apiKey, "GET", "/api/combos", null)
+        if (code !in 200..299) return "কম্বোর তালিকা আনা যায়নি (HTTP $code): " + text.take(300)
+        val names = mutableListOf<String>()
+        val trimmed = text.trim()
+        val array = when {
+            trimmed.startsWith("[") -> JSONArray(trimmed)
+            else -> JSONObject(trimmed).optJSONArray("combos") ?: JSONArray()
+        }
+        for (i in 0 until array.length()) {
+            val obj = array.optJSONObject(i) ?: continue
+            val n = obj.optString("name")
+            if (n.isNotBlank()) names.add(n)
+        }
+        if (names.isEmpty()) "এখনো কোনো কম্বো নেই। উপরে নাম আর মডেল ID দিয়ে যোগ করো।"
+        else "তোমার কম্বোগুলো: " + names.joinToString(", ")
+    } catch (e: Exception) {
+        "কম্বোর তালিকা আনা যায়নি: ${e.message} — OmniRoute চালু আছে কিনা দেখো।"
     }
 }
