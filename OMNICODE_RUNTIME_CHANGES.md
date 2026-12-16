@@ -75,3 +75,7 @@ The workflow builds the AI bundle on `ubuntu-24.04-arm` and the APK on `ubuntu-l
 ## In-app combo creation (5.3.4)
 
 - New section on the OmniRoute screen: type a combo name and model IDs (one per line, e.g. gemini/gemini-3-flash-preview) and the app creates the combo directly through the local OmniRoute management API (POST /api/combos, Priority strategy, active), then makes it the current model and syncs opencode.json. A second button lists existing combos (GET /api/combos). No dashboard visit needed.
+
+## Agent keeps working when leaving the screen (5.3.5)
+
+- Agent run state (messages, tool lines, status, streaming text, timer, mode/model) moved into a session object outside the Agent screen. Leaving the Agent tab no longer cancels the running task or hides the previous chat; coming back rebinds to the same live state, and history remains persisted as before.
