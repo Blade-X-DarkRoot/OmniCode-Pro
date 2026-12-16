@@ -11,8 +11,8 @@ android {
         applicationId = "com.omnicode.ai"
         minSdk = 26
         targetSdk = 34
-        versionCode = 14
-        versionName = "5.3.6"
+        versionCode = 15
+        versionName = "5.3.7"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
