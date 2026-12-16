@@ -67,3 +67,7 @@ The workflow builds the AI bundle on `ubuntu-24.04-arm` and the APK on `ubuntu-l
 ## Combo picker cleanup (5.3.2)
 
 - Removed the built-in preset shortcuts (Best Coding, Best Free, direct model ids) from the combo picker: they were not the user's working combos and only caused confusion. The picker now shows Auto Task Routing plus the user's four task combos (plan/code/fast/vision). Any other combo name can be typed in the OmniRoute screen's Model ID field and is registered in the generated opencode.json, like the manual Termux setup.
+
+## Simple OmniRoute API setup (5.3.3)
+
+- The OmniRoute screen is now just: OmniRoute API key + combo name + Save, in Bengali. Saving generates opencode.json exactly like the manual Termux setup (provider omniroute, baseURL http://127.0.0.1:20128/v1, apiKey sk_omniroute when blank, model omniroute/<combo name>), with a preview of the generated config. Preset chips removed from this screen.
