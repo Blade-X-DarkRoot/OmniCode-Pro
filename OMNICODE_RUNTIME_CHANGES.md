@@ -79,3 +79,7 @@ The workflow builds the AI bundle on `ubuntu-24.04-arm` and the APK on `ubuntu-l
 ## Agent keeps working when leaving the screen (5.3.5)
 
 - Agent run state (messages, tool lines, status, streaming text, timer, mode/model) moved into a session object outside the Agent screen. Leaving the Agent tab no longer cancels the running task or hides the previous chat; coming back rebinds to the same live state, and history remains persisted as before.
+
+## Dashboard combos in the picker (5.3.6)
+
+- The Agent combo picker now loads the user's real combos from OmniRoute (GET /api/combos) and lists them exactly as named in the dashboard, plus Auto Task Routing. Auto routing and defaults now use the dashboard's exact combo name "Code" (capital C) instead of "code".
