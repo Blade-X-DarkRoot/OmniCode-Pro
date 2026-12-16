@@ -20,6 +20,9 @@ import com.omnicode.ai.runtime.AgentMode
 import com.omnicode.ai.runtime.AiCodingAgentEngine
 import com.omnicode.ai.runtime.ComboPresets
 import com.omnicode.ai.ui.components.MarkdownText
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -35,6 +38,30 @@ data class AgentMsg(
 
 private data class ToolLine(val name: String, val detail: String, val finished: Boolean)
 
+/**
+ * Agent run state that lives outside the screen. Leaving the Agent tab
+ * (or the app UI) must not cancel a running task or lose the chat:
+ * the run continues in this scope and the screen rebinds to the same
+ * state when the user comes back.
+ */
+private object AgentSession {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    var loaded = false
+    var appContext: Context? = null
+    val messages = mutableStateListOf<AgentMsg>()
+    val toolLines = mutableStateListOf<ToolLine>()
+    val input = mutableStateOf("")
+    val isWorking = mutableStateOf(false)
+    val mode = mutableStateOf(AgentMode.BUILD)
+    val checkpoint = mutableStateOf(true)
+    val selectedModel = mutableStateOf("auto-task")
+    val statusLine = mutableStateOf("")
+    val streamingText = mutableStateOf("")
+    val elapsedSec = mutableStateOf(0)
+    val lastChangedFiles = mutableStateOf<List<String>>(emptyList())
+    val canRevert = mutableStateOf(false)
+}
+
 private const val WELCOME =
     "আমি আপনার /workspace প্রজেক্টে সরাসরি OpenCode CLI এবং OmniRoute মডেল ব্যবহার করে কাজ করার জন্য প্রস্তুত।\n\n" +
         "কী প্রজেক্ট তৈরি বা এডিট করতে হবে লিখুন। Plan মোডে আগে পরিকল্পনা দেখাব, Build মোডে সরাসরি কোড লিখব।"
@@ -46,38 +73,31 @@ fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
 
-    var input by remember { mutableStateOf("") }
-    var isWorking by remember { mutableStateOf(false) }
-    var mode by remember { mutableStateOf(AgentMode.BUILD) }
-    var checkpoint by remember { mutableStateOf(true) }
-    var selectedModel by remember {
-        mutableStateOf(prefs.getString("model", "auto-task") ?: "auto-task")
+    // Bind to the session that survives leaving this screen.
+    if (!AgentSession.loaded) {
+        AgentSession.loaded = true
+        AgentSession.appContext = context.applicationContext
+        AgentSession.messages.addAll(loadChat(context))
+        AgentSession.selectedModel.value =
+            prefs.getString("model", "auto-task") ?: "auto-task"
     }
+    var input by AgentSession.input
+    var isWorking by AgentSession.isWorking
+    var mode by AgentSession.mode
+    var checkpoint by AgentSession.checkpoint
+    var selectedModel by AgentSession.selectedModel
     var modelMenuOpen by remember { mutableStateOf(false) }
-    var statusLine by remember { mutableStateOf("") }
-    var streamingText by remember { mutableStateOf("") }
-    var elapsedSec by remember { mutableStateOf(0) }
-    var lastChangedFiles by remember { mutableStateOf<List<String>>(emptyList()) }
-    var canRevert by remember { mutableStateOf(false) }
+    var statusLine by AgentSession.statusLine
+    var streamingText by AgentSession.streamingText
+    var elapsedSec by AgentSession.elapsedSec
+    var lastChangedFiles by AgentSession.lastChangedFiles
+    var canRevert by AgentSession.canRevert
     var showRevertConfirm by remember { mutableStateOf(false) }
 
-    val messages = remember {
-        mutableStateListOf<AgentMsg>().apply { addAll(loadChat(context)) }
-    }
-    val toolLines = remember { mutableStateListOf<ToolLine>() }
+    val messages = AgentSession.messages
+    val toolLines = AgentSession.toolLines
 
-    fun persist() = saveChat(context, messages)
-
-    // Elapsed timer while the agent works.
-    LaunchedEffect(isWorking) {
-        if (isWorking) {
-            elapsedSec = 0
-            while (isWorking) {
-                delay(1000)
-                elapsedSec++
-            }
-        }
-    }
+    fun persist() = saveChat(AgentSession.appContext ?: context, messages)
 
     val extraItems = (if (isWorking) 1 else 0) +
         (if (streamingText.isNotBlank()) 1 else 0) +
@@ -98,7 +118,14 @@ fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
         toolLines.clear()
         lastChangedFiles = emptyList()
         canRevert = false
-        scope.launch {
+        AgentSession.scope.launch {
+            elapsedSec = 0
+            val timer = launch {
+                while (isWorking) {
+                    delay(1000)
+                    if (isWorking) elapsedSec++
+                }
+            }
             try {
                 agentEngine.runAgentTask(
                     userPrompt = prompt,
@@ -131,6 +158,7 @@ fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
             } finally {
                 isWorking = false
                 statusLine = ""
+                timer.cancel()
             }
         }
     }
