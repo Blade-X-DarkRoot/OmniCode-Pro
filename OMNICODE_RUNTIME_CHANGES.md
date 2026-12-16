@@ -63,3 +63,7 @@ The workflow builds the AI bundle on `ubuntu-24.04-arm` and the APK on `ubuntu-l
 
 - Root cause of empty restore: stopping OmniRoute only killed the PRoot wrapper; the Node gateway could survive, keep the port, and overwrite the restored database. Backup/restore now waits until port 20128 is really closed (killing the gateway inside the guest if needed) and aborts instead of silently restoring into a live gateway.
 - Backup and restore messages now report how many provider connections and combos are in the file; restoring an empty backup is refused with an explanation instead of wiping the current setup.
+
+## Combo picker cleanup (5.3.2)
+
+- Removed the built-in preset shortcuts (Best Coding, Best Free, direct model ids) from the combo picker: they were not the user's working combos and only caused confusion. The picker now shows Auto Task Routing plus the user's four task combos (plan/code/fast/vision). Any other combo name can be typed in the OmniRoute screen's Model ID field and is registered in the generated opencode.json, like the manual Termux setup.
