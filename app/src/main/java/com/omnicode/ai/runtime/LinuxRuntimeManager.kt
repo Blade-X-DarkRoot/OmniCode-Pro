@@ -484,8 +484,8 @@ class LinuxRuntimeManager(private val context: Context) {
                 prefs.getString("custom_endpoint", "https://openrouter.ai/api/v1")!!
                     .removeSuffix("/chat/completions")
             }
-            val apiKey = SecureStore.getApiKey(context).ifBlank { "omniroute-local-key" }
-            val rawModel = prefs.getString("model", "auto/best-coding").orEmpty().ifBlank { "auto/best-coding" }
+            val apiKey = SecureStore.getApiKey(context).ifBlank { "sk_omniroute" }
+            val rawModel = prefs.getString("model", "code").orEmpty().ifBlank { "code" }
             // Auto task routing is resolved per run by the engine; the
             // config's default model is the code combo.
             val model = if (rawModel == ComboPresets.AUTO_TASK) "code" else rawModel
@@ -499,7 +499,7 @@ class LinuxRuntimeManager(private val context: Context) {
                 put("provider", JSONObject().apply {
                     put("omniroute", JSONObject().apply {
                         put("npm", "@ai-sdk/openai-compatible")
-                        put("name", "OmniRoute Gateway")
+                        put("name", "OmniRoute")
                         put("options", JSONObject().apply {
                             put("baseURL", baseUrl)
                             put("apiKey", apiKey)
