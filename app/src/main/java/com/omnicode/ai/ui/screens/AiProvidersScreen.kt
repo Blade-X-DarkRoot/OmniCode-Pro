@@ -59,7 +59,7 @@ fun AiProvidersScreen(runtime: LinuxRuntimeManager) {
     var customEndpoint by remember { mutableStateOf(prefs.getString("custom_endpoint", "https://openrouter.ai/api/v1") ?: "") }
     var apiKey by remember { mutableStateOf(SecureStore.getApiKey(context)) }
     var showApiKey by remember { mutableStateOf(false) }
-    var model by remember { mutableStateOf(prefs.getString("model", "code") ?: "code") }
+    var model by remember { mutableStateOf(prefs.getString("model", "code") ?: "") }
     var statusMsg by remember { mutableStateOf("") }
     var backupPassword by remember { mutableStateOf("") }
     var backupBusy by remember { mutableStateOf(false) }
@@ -94,7 +94,7 @@ fun AiProvidersScreen(runtime: LinuxRuntimeManager) {
                     // Refresh the fields above from the restored settings.
                     useLocalOmniRoute = prefs.getBoolean("use_omniroute", true)
                     customEndpoint = prefs.getString("custom_endpoint", "") ?: ""
-                    model = prefs.getString("model", "code") ?: "code"
+                    model = prefs.getString("model", "code") ?: ""
                     apiKey = SecureStore.getApiKey(context)
                 }
                 backupBusy = false
@@ -211,7 +211,7 @@ fun AiProvidersScreen(runtime: LinuxRuntimeManager) {
                 OutlinedTextField(
                     value = model,
                     onValueChange = { model = it },
-                    label = { Text("কম্বোর নাম (যেমন My-Agent-copy, code, plan)") },
+                    label = { Text("কম্বোর নাম (যেমন My-Agent-copy, Code, plan)") },
                     modifier = Modifier.fillMaxWidth()
                 )
 
@@ -249,7 +249,7 @@ fun AiProvidersScreen(runtime: LinuxRuntimeManager) {
                 OutlinedTextField(
                     value = newComboName,
                     onValueChange = { newComboName = it },
-                    label = { Text("কম্বোর নাম (যেমন code, My-Agent-copy)") },
+                    label = { Text("কম্বোর নাম (যেমন Code, My-Agent-copy)") },
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
@@ -274,7 +274,7 @@ fun AiProvidersScreen(runtime: LinuxRuntimeManager) {
                                     runtime, apiKey, newComboName, newComboModels
                                 ) { created ->
                                     model = created
-                                    prefs.edit().putString("model", created).apply()
+                                    prefs.edit().putString("model", created).putString("last_combo", created).apply()
                                     SecureStore.setApiKey(context, apiKey)
                                     runtime.syncOpenCodeConfig()
                                 }
