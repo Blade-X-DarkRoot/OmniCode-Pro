@@ -136,6 +136,9 @@ fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
         if (names.isNotEmpty()) {
             AgentSession.dashboardCombos.clear()
             AgentSession.dashboardCombos.addAll(names)
+            // Remember them so opencode.json registers every combo in
+            // OpenCode's model list before the next run.
+            prefs.edit().putString("known_combos", names.joinToString("\n")).apply()
         }
     }
 
