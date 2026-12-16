@@ -71,3 +71,7 @@ The workflow builds the AI bundle on `ubuntu-24.04-arm` and the APK on `ubuntu-l
 ## Simple OmniRoute API setup (5.3.3)
 
 - The OmniRoute screen is now just: OmniRoute API key + combo name + Save, in Bengali. Saving generates opencode.json exactly like the manual Termux setup (provider omniroute, baseURL http://127.0.0.1:20128/v1, apiKey sk_omniroute when blank, model omniroute/<combo name>), with a preview of the generated config. Preset chips removed from this screen.
+
+## In-app combo creation (5.3.4)
+
+- New section on the OmniRoute screen: type a combo name and model IDs (one per line, e.g. gemini/gemini-3-flash-preview) and the app creates the combo directly through the local OmniRoute management API (POST /api/combos, Priority strategy, active), then makes it the current model and syncs opencode.json. A second button lists existing combos (GET /api/combos). No dashboard visit needed.
