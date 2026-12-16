@@ -65,6 +65,7 @@ private object AgentSession {
     val lastChangedFiles = mutableStateOf<List<String>>(emptyList())
     val canRevert = mutableStateOf(false)
     val dashboardCombos = mutableStateListOf<String>()
+    val comboLoadError = mutableStateOf("")
 }
 
 private const val WELCOME =
@@ -105,42 +106,55 @@ fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
     fun persist() = saveChat(AgentSession.appContext ?: context, messages)
 
     // Load the user's real combos from OmniRoute so the picker shows
-    // exactly what exists in the dashboard (Code, plan, fast, vision...).
-    LaunchedEffect(Unit) {
-        val names = withContext(Dispatchers.IO) {
-            try {
+    // exactly what exists in the dashboard. Tries the saved API key
+    // first, then no auth (local setups often allow it).
+    fun loadCombos() {
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
                 val key = SecureStore.getApiKey(context).ifBlank { "sk_omniroute" }
-                val conn = URL("http://127.0.0.1:20128/api/combos")
-                    .openConnection() as HttpURLConnection
-                conn.connectTimeout = 8000
-                conn.readTimeout = 15000
-                conn.setRequestProperty("Authorization", "Bearer $key")
-                if (conn.responseCode !in 200..299) emptyList()
-                else {
-                    val text = conn.inputStream.bufferedReader().readText().trim()
-                    val array = when {
-                        text.startsWith("[") -> JSONArray(text)
-                        else -> JSONObject(text).optJSONArray("combos") ?: JSONArray()
-                    }
-                    buildList {
-                        for (i in 0 until array.length()) {
-                            val n = array.optJSONObject(i)?.optString("name").orEmpty()
-                            if (n.isNotBlank()) add(n)
+                var lastError = ""
+                for (auth in listOf("Bearer $key", null)) {
+                    try {
+                        val conn = URL("http://127.0.0.1:20128/api/combos")
+                            .openConnection() as HttpURLConnection
+                        conn.connectTimeout = 8000
+                        conn.readTimeout = 15000
+                        if (auth != null) conn.setRequestProperty("Authorization", auth)
+                        val code = conn.responseCode
+                        if (code !in 200..299) {
+                            lastError = "HTTP $code"
+                            continue
                         }
+                        val text = conn.inputStream.bufferedReader().readText().trim()
+                        val array = when {
+                            text.startsWith("[") -> JSONArray(text)
+                            else -> JSONObject(text).optJSONArray("combos") ?: JSONArray()
+                        }
+                        val names = buildList {
+                            for (i in 0 until array.length()) {
+                                val n = array.optJSONObject(i)?.optString("name").orEmpty()
+                                if (n.isNotBlank()) add(n)
+                            }
+                        }
+                        return@withContext names to ""
+                    } catch (e: Exception) {
+                        lastError = e.message ?: "সংযোগ হয়নি"
                     }
                 }
-            } catch (e: Exception) {
-                emptyList()
+                emptyList<String>() to lastError
+            }
+            val (names, error) = result
+            if (names.isNotEmpty()) {
+                AgentSession.dashboardCombos.clear()
+                AgentSession.dashboardCombos.addAll(names)
+                AgentSession.comboLoadError.value = ""
+                prefs.edit().putString("known_combos", names.joinToString("\n")).apply()
+            } else {
+                AgentSession.comboLoadError.value = error
             }
         }
-        if (names.isNotEmpty()) {
-            AgentSession.dashboardCombos.clear()
-            AgentSession.dashboardCombos.addAll(names)
-            // Remember them so opencode.json registers every combo in
-            // OpenCode's model list before the next run.
-            prefs.edit().putString("known_combos", names.joinToString("\n")).apply()
-        }
     }
+    LaunchedEffect(Unit) { loadCombos() }
 
     val extraItems = (if (isWorking) 1 else 0) +
         (if (streamingText.isNotBlank()) 1 else 0) +
@@ -277,7 +291,7 @@ fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
             )
             Box {
                 AssistChip(
-                    onClick = { modelMenuOpen = true },
+                    onClick = { modelMenuOpen = true; loadCombos() },
                     label = {
                         Text(
                             ComboPresets.presets.firstOrNull { it.modelId == selectedModel }?.label
@@ -294,6 +308,23 @@ fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
                                 ComboPresets.Preset(name, name, "তোমার OmniRoute কম্বো")
                             }
                     } else ComboPresets.presets
+                    if (AgentSession.dashboardCombos.isEmpty() &&
+                        AgentSession.comboLoadError.value.isNotBlank()
+                    ) {
+                        DropdownMenuItem(
+                            text = {
+                                Column {
+                                    Text("কম্বো লোড হয়নি (${AgentSession.comboLoadError.value})")
+                                    Text(
+                                        "OmniRoute চালু আছে কিনা দেখো, আর ড্যাশবোর্ডের API Keys থেকে key বানিয়ে OmniRoute ট্যাবে বসাও",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            },
+                            onClick = { loadCombos() }
+                        )
+                    }
                     pickerItems.forEach { preset ->
                         DropdownMenuItem(
                             text = {
