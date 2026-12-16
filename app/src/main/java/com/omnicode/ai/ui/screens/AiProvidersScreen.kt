@@ -53,7 +53,7 @@ fun AiProvidersScreen(runtime: LinuxRuntimeManager) {
     var customEndpoint by remember { mutableStateOf(prefs.getString("custom_endpoint", "https://openrouter.ai/api/v1") ?: "") }
     var apiKey by remember { mutableStateOf(SecureStore.getApiKey(context)) }
     var showApiKey by remember { mutableStateOf(false) }
-    var model by remember { mutableStateOf(prefs.getString("model", "auto/best-coding") ?: "auto/best-coding") }
+    var model by remember { mutableStateOf(prefs.getString("model", "code") ?: "code") }
     var statusMsg by remember { mutableStateOf("") }
     var backupPassword by remember { mutableStateOf("") }
     var backupBusy by remember { mutableStateOf(false) }
@@ -85,7 +85,7 @@ fun AiProvidersScreen(runtime: LinuxRuntimeManager) {
                     // Refresh the fields above from the restored settings.
                     useLocalOmniRoute = prefs.getBoolean("use_omniroute", true)
                     customEndpoint = prefs.getString("custom_endpoint", "") ?: ""
-                    model = prefs.getString("model", "auto/best-coding") ?: "auto/best-coding"
+                    model = prefs.getString("model", "code") ?: "code"
                     apiKey = SecureStore.getApiKey(context)
                 }
                 backupBusy = false
@@ -95,7 +95,7 @@ fun AiProvidersScreen(runtime: LinuxRuntimeManager) {
 
     Column(modifier = Modifier.fillMaxSize().padding(12.dp)) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("OmniRoute & OpenCode", style = MaterialTheme.typography.titleLarge)
+            Text("OmniRoute API সেটআপ", style = MaterialTheme.typography.titleLarge)
             Button(onClick = { showWebDashboard = !showWebDashboard }) {
                 Text(if (showWebDashboard) "Model Config" else "OmniRoute UI")
             }
@@ -168,7 +168,7 @@ fun AiProvidersScreen(runtime: LinuxRuntimeManager) {
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Switch(checked = useLocalOmniRoute, onCheckedChange = { useLocalOmniRoute = it })
-                    Text("Route OpenCode via Local OmniRoute (:20128)")
+                    Text("অ্যাপের ভেতরের OmniRoute ব্যবহার করো (127.0.0.1:20128)")
                 }
 
                 if (!useLocalOmniRoute) {
@@ -183,7 +183,7 @@ fun AiProvidersScreen(runtime: LinuxRuntimeManager) {
                 OutlinedTextField(
                     value = apiKey,
                     onValueChange = { apiKey = it },
-                    label = { Text("API Key (Leave blank for OmniRoute Free Models)") },
+                    label = { Text("OmniRoute API Key") },
                     visualTransformation = if (showApiKey) VisualTransformation.None
                         else PasswordVisualTransformation(),
                     trailingIcon = {
@@ -195,29 +195,24 @@ fun AiProvidersScreen(runtime: LinuxRuntimeManager) {
                             )
                         }
                     },
-                    supportingText = { Text("Key is stored encrypted (Android Keystore)") },
+                    supportingText = { Text("ড্যাশবোর্ডের API Keys থেকে তৈরি করা key বসাও। ফাঁকা রাখলে sk_omniroute ব্যবহার হবে। Key এনক্রিপ্ট করে রাখা হয়।") },
                     modifier = Modifier.fillMaxWidth()
                 )
-
-                Text("Combo presets", style = MaterialTheme.typography.titleSmall)
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberHScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    ComboPresets.presets.forEach { preset ->
-                        FilterChip(
-                            selected = model == preset.modelId,
-                            onClick = { model = preset.modelId },
-                            label = { Text(preset.label) }
-                        )
-                    }
-                }
 
                 OutlinedTextField(
                     value = model,
                     onValueChange = { model = it },
-                    label = { Text("Model ID (e.g. auto/best-coding, auto/best-free)") },
+                    label = { Text("কম্বোর নাম (যেমন My-Agent-copy, code, plan)") },
                     modifier = Modifier.fillMaxWidth()
+                )
+
+                Text(
+                    "সেভ করলেই অ্যাপ নিজে opencode.json বানিয়ে দেবে:\n" +
+                        "{ \"provider\": { \"omniroute\": { \"options\": " +
+                        "{ \"baseURL\": \"http://127.0.0.1:20128/v1\", \"apiKey\": \"...\" }, " +
+                        "\"models\": { \"" + model.ifBlank { "code" } + "\": {} } } }, " +
+                        "\"model\": \"omniroute/" + model.ifBlank { "code" } + "\" }",
+                    style = MaterialTheme.typography.bodySmall
                 )
 
                 Button(
@@ -229,10 +224,10 @@ fun AiProvidersScreen(runtime: LinuxRuntimeManager) {
                             .apply()
                         SecureStore.setApiKey(context, apiKey)
                         runtime.syncOpenCodeConfig()
-                        statusMsg = "Saved & Synced to ~/.config/opencode/opencode.json!"
+                        statusMsg = "সেভ হয়ে গেছে! opencode.json তৈরি হয়েছে — model: omniroute/" + model
                     },
                     modifier = Modifier.fillMaxWidth()
-                ) { Text("Save & Sync OpenCode Config") }
+                ) { Text("সেভ করো") }
 
                 HorizontalDivider()
 
