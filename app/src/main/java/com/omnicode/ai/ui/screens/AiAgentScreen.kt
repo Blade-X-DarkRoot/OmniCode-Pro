@@ -19,15 +19,19 @@ import com.omnicode.ai.runtime.AgentEvent
 import com.omnicode.ai.runtime.AgentMode
 import com.omnicode.ai.runtime.AiCodingAgentEngine
 import com.omnicode.ai.runtime.ComboPresets
+import com.omnicode.ai.runtime.SecureStore
 import com.omnicode.ai.ui.components.MarkdownText
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 
 data class AgentMsg(
     val role: String,
@@ -60,6 +64,7 @@ private object AgentSession {
     val elapsedSec = mutableStateOf(0)
     val lastChangedFiles = mutableStateOf<List<String>>(emptyList())
     val canRevert = mutableStateOf(false)
+    val dashboardCombos = mutableStateListOf<String>()
 }
 
 private const val WELCOME =
@@ -99,6 +104,41 @@ fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
 
     fun persist() = saveChat(AgentSession.appContext ?: context, messages)
 
+    // Load the user's real combos from OmniRoute so the picker shows
+    // exactly what exists in the dashboard (Code, plan, fast, vision...).
+    LaunchedEffect(Unit) {
+        val names = withContext(Dispatchers.IO) {
+            try {
+                val key = SecureStore.getApiKey(context).ifBlank { "sk_omniroute" }
+                val conn = URL("http://127.0.0.1:20128/api/combos")
+                    .openConnection() as HttpURLConnection
+                conn.connectTimeout = 8000
+                conn.readTimeout = 15000
+                conn.setRequestProperty("Authorization", "Bearer $key")
+                if (conn.responseCode !in 200..299) emptyList()
+                else {
+                    val text = conn.inputStream.bufferedReader().readText().trim()
+                    val array = when {
+                        text.startsWith("[") -> JSONArray(text)
+                        else -> JSONObject(text).optJSONArray("combos") ?: JSONArray()
+                    }
+                    buildList {
+                        for (i in 0 until array.length()) {
+                            val n = array.optJSONObject(i)?.optString("name").orEmpty()
+                            if (n.isNotBlank()) add(n)
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                emptyList()
+            }
+        }
+        if (names.isNotEmpty()) {
+            AgentSession.dashboardCombos.clear()
+            AgentSession.dashboardCombos.addAll(names)
+        }
+    }
+
     val extraItems = (if (isWorking) 1 else 0) +
         (if (streamingText.isNotBlank()) 1 else 0) +
         (if (lastChangedFiles.isNotEmpty()) 1 else 0)
@@ -131,6 +171,7 @@ fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
                     userPrompt = prompt,
                     mode = mode,
                     modelOverride = selectedModel,
+                    availableCombos = AgentSession.dashboardCombos.toList(),
                     checkpoint = checkpoint
                 ) { event ->
                     when (event) {
@@ -244,7 +285,13 @@ fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
                     trailingIcon = { Icon(Icons.Default.ArrowDropDown, null, Modifier.size(16.dp)) }
                 )
                 DropdownMenu(expanded = modelMenuOpen, onDismissRequest = { modelMenuOpen = false }) {
-                    ComboPresets.presets.forEach { preset ->
+                    val pickerItems = if (AgentSession.dashboardCombos.isNotEmpty()) {
+                        listOf(ComboPresets.presets.first()) +
+                            AgentSession.dashboardCombos.map { name ->
+                                ComboPresets.Preset(name, name, "তোমার OmniRoute কম্বো")
+                            }
+                    } else ComboPresets.presets
+                    pickerItems.forEach { preset ->
                         DropdownMenuItem(
                             text = {
                                 Column {
@@ -255,7 +302,12 @@ fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
                             },
                             onClick = {
                                 selectedModel = preset.modelId
-                                prefs.edit().putString("model", preset.modelId).apply()
+                                prefs.edit().putString("model", preset.modelId)
+                                    .apply {
+                                        if (preset.modelId != ComboPresets.AUTO_TASK) {
+                                            putString("last_combo", preset.modelId)
+                                        }
+                                    }.apply()
                                 modelMenuOpen = false
                             }
                         )
