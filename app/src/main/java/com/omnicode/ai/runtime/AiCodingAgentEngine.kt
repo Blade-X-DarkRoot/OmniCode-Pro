@@ -74,6 +74,7 @@ class AiCodingAgentEngine(
         userPrompt: String,
         mode: AgentMode = AgentMode.BUILD,
         modelOverride: String? = null,
+        availableCombos: List<String> = emptyList(),
         checkpoint: Boolean = true,
         onEvent: (AgentEvent) -> Unit
     ) {
@@ -129,7 +130,7 @@ class AiCodingAgentEngine(
         // Auto task routing: pick the user's plan/code/fast/vision combo
         // by mode and prompt, instead of one model doing everything.
         val routedModel = if (modelOverride == ComboPresets.AUTO_TASK) {
-            routeTaskCombo(userPrompt, mode)
+            routeTaskCombo(userPrompt, mode, availableCombos)
         } else modelOverride
         val safeModel = routedModel?.filter { it.isLetterOrDigit() || it in "/._-:" }
             ?.takeIf { it.isNotBlank() }
@@ -268,17 +269,31 @@ class AiCodingAgentEngine(
      * Plan mode -> plan, image/screenshot prompts -> vision,
      * short naming/summary/translate prompts -> fast, everything else -> code.
      */
-    private fun routeTaskCombo(prompt: String, mode: AgentMode): String {
+    /**
+     * Picks a routing role (plan/code/fast/vision) and resolves it against
+     * the user's own combos (case-insensitive). If the user has no combo
+     * with that role name, their first combo is used. Nothing about a
+     * specific user's combos is hardcoded.
+     */
+    private fun routeTaskCombo(
+        prompt: String,
+        mode: AgentMode,
+        availableCombos: List<String>
+    ): String {
+        fun resolve(role: String): String =
+            availableCombos.firstOrNull { it.equals(role, ignoreCase = true) }
+                ?: availableCombos.firstOrNull()
+                ?: role
         val p = prompt.lowercase()
         val visionWords = listOf("screenshot", "স্ক্রিনশট", "ছবি", "image", "photo", "ফটো", "ui দেখে")
-        if (visionWords.any { p.contains(it) }) return "vision"
-        if (mode == AgentMode.PLAN) return "plan"
+        if (visionWords.any { p.contains(it) }) return resolve("vision")
+        if (mode == AgentMode.PLAN) return resolve("plan")
         val fastWords = listOf(
             "নাম দাও", "rename", "সারাংশ", "summary", "summarize",
             "ছোট করে", "translate", "অনুবাদ", "টাইটেল", "title"
         )
-        if (prompt.length <= 80 && fastWords.any { p.contains(it) }) return "fast"
-        return "code"
+        if (prompt.length <= 80 && fastWords.any { p.contains(it) }) return resolve("fast")
+        return resolve("code")
     }
 
     private fun toolDetail(state: JSONObject?): String {
