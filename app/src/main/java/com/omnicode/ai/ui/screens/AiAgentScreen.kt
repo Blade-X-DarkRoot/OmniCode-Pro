@@ -13,6 +13,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
+import android.widget.Toast
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.omnicode.ai.runtime.AgentEvent
@@ -66,6 +69,7 @@ private object AgentSession {
     val canRevert = mutableStateOf(false)
     val dashboardCombos = mutableStateListOf<String>()
     val comboLoadError = mutableStateOf("")
+    val chatId = mutableStateOf("")
 }
 
 private const val WELCOME =
@@ -83,7 +87,15 @@ fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
     if (!AgentSession.loaded) {
         AgentSession.loaded = true
         AgentSession.appContext = context.applicationContext
-        AgentSession.messages.addAll(loadChat(context))
+        AgentSession.chatId.value = prefs.getString("current_chat_id", "") ?: ""
+        if (AgentSession.chatId.value.isBlank()) {
+            AgentSession.chatId.value = System.currentTimeMillis().toString()
+            prefs.edit().putString("current_chat_id", AgentSession.chatId.value).apply()
+            // migrate old single-chat file into this chat
+            val old = File(context.filesDir, "agent_chat.json")
+            if (old.exists()) old.copyTo(chatFile(context, AgentSession.chatId.value), overwrite = true)
+        }
+        AgentSession.messages.addAll(loadChat(context, AgentSession.chatId.value))
         AgentSession.selectedModel.value =
             prefs.getString("model", "auto-task") ?: "auto-task"
     }
@@ -99,11 +111,14 @@ fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
     var lastChangedFiles by AgentSession.lastChangedFiles
     var canRevert by AgentSession.canRevert
     var showRevertConfirm by remember { mutableStateOf(false) }
+    var showChatList by remember { mutableStateOf(false) }
+    var editIndex by remember { mutableStateOf(-1) }
+    var editText by remember { mutableStateOf("") }
 
     val messages = AgentSession.messages
     val toolLines = AgentSession.toolLines
 
-    fun persist() = saveChat(AgentSession.appContext ?: context, messages)
+    fun persist() = saveChat(AgentSession.appContext ?: context, AgentSession.chatId.value, messages)
 
     // Load the user's real combos from OmniRoute so the picker shows
     // exactly what exists in the dashboard. Tries the saved API key
@@ -235,18 +250,26 @@ fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
                 Text("OpenCode Agent", style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold)
             }
-            IconButton(
-                enabled = !isWorking,
-                onClick = {
-                    agentEngine.newSession()
-                    messages.clear()
-                    messages.add(AgentMsg("OpenCode Agent", WELCOME))
-                    lastChangedFiles = emptyList()
-                    canRevert = false
-                    persist()
+            Row {
+                IconButton(enabled = !isWorking, onClick = { showChatList = true }) {
+                    Icon(Icons.Default.History, contentDescription = "পুরনো চ্যাট")
                 }
-            ) {
-                Icon(Icons.Default.Add, contentDescription = "New chat")
+                IconButton(
+                    enabled = !isWorking,
+                    onClick = {
+                        persist()
+                        agentEngine.newSession()
+                        AgentSession.chatId.value = System.currentTimeMillis().toString()
+                        prefs.edit().putString("current_chat_id", AgentSession.chatId.value).apply()
+                        messages.clear()
+                        messages.add(AgentMsg("OpenCode Agent", WELCOME))
+                        lastChangedFiles = emptyList()
+                        canRevert = false
+                        persist()
+                    }
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "New chat")
+                }
             }
         }
 
@@ -364,8 +387,10 @@ fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
             verticalArrangement = Arrangement.spacedBy(8.dp),
             contentPadding = PaddingValues(vertical = 8.dp)
         ) {
-            items(messages) { msg ->
-                MessageBubble(msg)
+            items(messages.withIndex().toList()) { (index, msg) ->
+                MessageBubble(msg, onEdit = if (msg.role == "You" && !isWorking) {
+                    { editIndex = index; editText = msg.content }
+                } else null)
             }
 
             if (streamingText.isNotBlank()) {
@@ -498,6 +523,88 @@ fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
         }
     }
 
+    if (showChatList) {
+        val chats = remember(showChatList) { listChats(context) }
+        AlertDialog(
+            onDismissRequest = { showChatList = false },
+            title = { Text("পুরনো চ্যাট") },
+            text = {
+                Column(Modifier.fillMaxWidth()) {
+                    if (chats.isEmpty()) Text("কোনো পুরনো চ্যাট নেই")
+                    chats.forEach { (id, title) ->
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(
+                                modifier = Modifier.weight(1f),
+                                onClick = {
+                                    persist()
+                                    AgentSession.chatId.value = id
+                                    prefs.edit().putString("current_chat_id", id).apply()
+                                    messages.clear()
+                                    messages.addAll(loadChat(context, id))
+                                    agentEngine.newSession()
+                                    showChatList = false
+                                }
+                            ) {
+                                Text(
+                                    (if (id == AgentSession.chatId.value) "● " else "") + title,
+                                    maxLines = 2
+                                )
+                            }
+                            if (id != AgentSession.chatId.value) {
+                                IconButton(onClick = {
+                                    chatFile(context, id).delete()
+                                    showChatList = false
+                                    showChatList = true
+                                }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "চ্যাট মুছো")
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showChatList = false }) { Text("বন্ধ করো") }
+            }
+        )
+    }
+
+    if (editIndex >= 0) {
+        AlertDialog(
+            onDismissRequest = { editIndex = -1 },
+            title = { Text("বার্তা এডিট করো") },
+            text = {
+                OutlinedTextField(
+                    value = editText,
+                    onValueChange = { editText = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    maxLines = 6
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = editText.isNotBlank(),
+                    onClick = {
+                        val idx = editIndex
+                        val text = editText.trim()
+                        editIndex = -1
+                        // drop this message and everything after it, then resend
+                        while (messages.size > idx) messages.removeAt(messages.lastIndex)
+                        agentEngine.newSession()
+                        persist()
+                        send(text)
+                    }
+                ) { Text("এডিট করে আবার পাঠাও") }
+            },
+            dismissButton = {
+                TextButton(onClick = { editIndex = -1 }) { Text("বাতিল") }
+            }
+        )
+    }
+
     if (showRevertConfirm) {
         AlertDialog(
             onDismissRequest = { showRevertConfirm = false },
@@ -523,7 +630,9 @@ fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
 }
 
 @Composable
-private fun MessageBubble(msg: AgentMsg) {
+private fun MessageBubble(msg: AgentMsg, onEdit: (() -> Unit)? = null) {
+    val clipboard = LocalClipboardManager.current
+    val ctx = LocalContext.current
     val isUser = msg.role == "You"
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -565,6 +674,27 @@ private fun MessageBubble(msg: AgentMsg) {
                 } else {
                     MarkdownText(msg.content)
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    if (onEdit != null) {
+                        IconButton(onClick = onEdit, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Default.Edit, contentDescription = "এডিট করো",
+                                modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    IconButton(
+                        onClick = {
+                            clipboard.setText(AnnotatedString(msg.content))
+                            Toast.makeText(ctx, "কপি হয়েছে", Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(Icons.Default.ContentCopy, contentDescription = "কপি করো",
+                            modifier = Modifier.size(18.dp))
+                    }
+                }
             }
         }
     }
@@ -572,15 +702,40 @@ private fun MessageBubble(msg: AgentMsg) {
 
 // ---- Chat persistence (survives app restarts) ----
 
-private fun chatFile(context: Context) = File(context.filesDir, "agent_chat.json")
+private fun chatsDir(context: Context): File =
+    File(context.filesDir, "agent_chats").apply { mkdirs() }
+
+private fun chatFile(context: Context, id: String) =
+    File(chatsDir(context), "chat_$id.json")
+
+private fun listChats(context: Context): List<Pair<String, String>> {
+    val files = chatsDir(context).listFiles { f -> f.name.startsWith("chat_") }
+        ?.sortedByDescending { it.lastModified() } ?: return emptyList()
+    return files.map { file ->
+        val id = file.name.removePrefix("chat_").removeSuffix(".json")
+        var title = "নতুন চ্যাট"
+        try {
+            val array = JSONArray(file.readText())
+            for (i in 0 until array.length()) {
+                val obj = array.getJSONObject(i)
+                if (obj.optString("role") == "You") {
+                    title = obj.optString("content").take(60)
+                    break
+                }
+            }
+        } catch (_: Exception) {
+        }
+        id to title
+    }
+}
 
 private fun nowTime(): String =
     java.text.SimpleDateFormat("dd MMM, hh:mm a", java.util.Locale.ENGLISH)
         .format(java.util.Date())
 
-private fun loadChat(context: Context): List<AgentMsg> {
+private fun loadChat(context: Context, id: String): List<AgentMsg> {
     return try {
-        val file = chatFile(context)
+        val file = chatFile(context, id)
         if (!file.exists()) return listOf(AgentMsg("OpenCode Agent", WELCOME))
         val array = JSONArray(file.readText())
         val list = mutableListOf<AgentMsg>()
@@ -599,7 +754,7 @@ private fun loadChat(context: Context): List<AgentMsg> {
     }
 }
 
-private fun saveChat(context: Context, messages: List<AgentMsg>) {
+private fun saveChat(context: Context, id: String, messages: List<AgentMsg>) {
     try {
         val array = JSONArray()
         messages.takeLast(200).forEach { msg ->
@@ -608,7 +763,7 @@ private fun saveChat(context: Context, messages: List<AgentMsg>) {
                     .put("combo", msg.combo).put("time", msg.time)
             )
         }
-        chatFile(context).writeText(array.toString())
+        chatFile(context, id).writeText(array.toString())
     } catch (_: Exception) {
     }
 }
