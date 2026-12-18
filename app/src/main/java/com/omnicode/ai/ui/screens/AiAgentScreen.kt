@@ -1,6 +1,7 @@
 package com.omnicode.ai.ui.screens
 
 import android.content.Context
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -17,12 +18,17 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import android.widget.Toast
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.draw.clip
+import android.graphics.BitmapFactory
 import androidx.compose.ui.unit.dp
 import com.omnicode.ai.runtime.AgentEvent
 import com.omnicode.ai.runtime.AgentMode
 import com.omnicode.ai.runtime.AiCodingAgentEngine
 import com.omnicode.ai.runtime.ComboPresets
 import com.omnicode.ai.runtime.SecureStore
+import com.omnicode.ai.runtime.SelfCheck
 import com.omnicode.ai.ui.components.MarkdownText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -40,7 +46,8 @@ data class AgentMsg(
     val role: String,
     val content: String,
     val combo: String = "",
-    val time: String = ""
+    val time: String = "",
+    val image: String = ""
 )
 
 private data class ToolLine(val name: String, val detail: String, val finished: Boolean)
@@ -70,10 +77,12 @@ private object AgentSession {
     val dashboardCombos = mutableStateListOf<String>()
     val comboLoadError = mutableStateOf("")
     val chatId = mutableStateOf("")
+    val selfCheck = mutableStateOf(true)
+    @Volatile var stopRequested = false
 }
 
 private const val WELCOME =
-    "আমি আপনার /workspace প্রজেক্টে সরাসরি OpenCode CLI এবং OmniRoute মডেল ব্যবহার করে কাজ করার জন্য প্রস্তুত।\n\n" +
+    "আমি আপনার /workspace প্রজেক্টে সরাসরি Claude Code CLI এবং OmniRoute কম্বো ব্যবহার করে কাজ করার জন্য প্রস্তুত।\n\n" +
         "কী প্রজেক্ট তৈরি বা এডিট করতে হবে লিখুন। Plan মোডে আগে পরিকল্পনা দেখাব, Build মোডে সরাসরি কোড লিখব।"
 
 @Composable
@@ -98,6 +107,7 @@ fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
         AgentSession.messages.addAll(loadChat(context, AgentSession.chatId.value))
         AgentSession.selectedModel.value =
             prefs.getString("model", "auto-task") ?: "auto-task"
+        AgentSession.selfCheck.value = prefs.getBoolean("self_check", true)
     }
     var input by AgentSession.input
     var isWorking by AgentSession.isWorking
@@ -111,6 +121,7 @@ fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
     var lastChangedFiles by AgentSession.lastChangedFiles
     var canRevert by AgentSession.canRevert
     var showRevertConfirm by remember { mutableStateOf(false) }
+    var selfCheck by AgentSession.selfCheck
     var showChatList by remember { mutableStateOf(false) }
     var editIndex by remember { mutableStateOf(-1) }
     var editText by remember { mutableStateOf("") }
@@ -179,15 +190,54 @@ fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
         if (total > 0) listState.animateScrollToItem(total - 1)
     }
 
+    // One agent run; returns (success, changedFiles) from its Finished event.
+    suspend fun runOnce(prompt: String, model: String, useCheckpoint: Boolean): Pair<Boolean, List<String>> {
+        var success = false
+        var changed: List<String> = emptyList()
+        streamingText = ""
+        toolLines.clear()
+        agentEngine.runAgentTask(
+            userPrompt = prompt,
+            mode = mode,
+            modelOverride = model,
+            availableCombos = AgentSession.dashboardCombos.toList(),
+            checkpoint = useCheckpoint
+        ) { event ->
+            when (event) {
+                is AgentEvent.Status -> statusLine = event.text
+                is AgentEvent.Tool -> {
+                    val line = ToolLine(event.name, event.detail, event.finished)
+                    val existing = toolLines.indexOfLast {
+                        it.name == event.name && it.detail == event.detail && !it.finished
+                    }
+                    if (existing >= 0) toolLines[existing] = line else toolLines.add(line)
+                }
+                is AgentEvent.AssistantText -> streamingText = event.text
+                is AgentEvent.Finished -> {
+                    streamingText = ""
+                    success = event.success
+                    changed = event.changedFiles
+                    messages.add(AgentMsg("Agent", event.summary, combo = model, time = nowTime()))
+                    lastChangedFiles = event.changedFiles
+                    canRevert = event.canRevert
+                    persist()
+                }
+            }
+        }
+        return success to changed
+    }
+
+    fun resolveCombo(role: String): String? =
+        AgentSession.dashboardCombos.firstOrNull { it.equals(role, ignoreCase = true) }
+
     fun send(prompt: String) {
         if (prompt.isBlank() || isWorking) return
         messages.add(AgentMsg("You", prompt, combo = selectedModel, time = nowTime()))
         persist()
         input = ""
         isWorking = true
+        AgentSession.stopRequested = false
         statusLine = "শুরু হচ্ছে..."
-        streamingText = ""
-        toolLines.clear()
         lastChangedFiles = emptyList()
         canRevert = false
         AgentSession.scope.launch {
@@ -199,29 +249,74 @@ fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
                 }
             }
             try {
-                agentEngine.runAgentTask(
-                    userPrompt = prompt,
-                    mode = mode,
-                    modelOverride = selectedModel,
-                    availableCombos = AgentSession.dashboardCombos.toList(),
-                    checkpoint = checkpoint
-                ) { event ->
-                    when (event) {
-                        is AgentEvent.Status -> statusLine = event.text
-                        is AgentEvent.Tool -> {
-                            val line = ToolLine(event.name, event.detail, event.finished)
-                            val existing = toolLines.indexOfLast {
-                                it.name == event.name && it.detail == event.detail && !it.finished
+                val (success, changed) = runOnce(prompt, selectedModel, checkpoint)
+
+                // ---- ধাপ ১: সেলফ-চেক লুপ (এজেন্টের চোখ) ----
+                if (selfCheck && success && mode == AgentMode.BUILD &&
+                    !AgentSession.stopRequested
+                ) {
+                    val workspace = File(agentEngine.workspaceDisplayPath())
+                    val html = SelfCheck.findHtmlFile(workspace, changed)
+                    val visionCombo = resolveCombo("vision")
+                    if (html != null && visionCombo == null) {
+                        messages.add(AgentMsg("Agent",
+                            "👁️ সেলফ-চেক করা গেল না: তোমার কম্বোর তালিকায় vision নামে কোনো কম্বো পাইনি। " +
+                                "ড্যাশবোর্ডে vision কম্বো থাকলে Agent ট্যাবে এসে পিকারটা একবার খুলে লিস্টটা লোড করো।",
+                            time = nowTime()))
+                        persist()
+                    } else if (html != null && visionCombo != null) {
+                        val codeCombo = resolveCombo("code") ?: selectedModel
+                        var round = 1
+                        while (round <= 3 && !AgentSession.stopRequested) {
+                            statusLine = "👁️ সেলফ-চেক রাউন্ড $round: পেজের স্ক্রিনশট নিচ্ছে..."
+                            val shot = SelfCheck.captureScreenshot(
+                                AgentSession.appContext ?: context, html
+                            )
+                            if (shot == null) {
+                                messages.add(AgentMsg("Agent",
+                                    "👁️ সেলফ-চেক: ${html.name} রেন্ডার করে স্ক্রিনশট নেওয়া গেল না, তাই যাচাই বাদ দেওয়া হলো।",
+                                    time = nowTime()))
+                                persist()
+                                break
                             }
-                            if (existing >= 0) toolLines[existing] = line else toolLines.add(line)
-                        }
-                        is AgentEvent.AssistantText -> streamingText = event.text
-                        is AgentEvent.Finished -> {
-                            streamingText = ""
-                            messages.add(AgentMsg("OpenCode Agent", event.summary, combo = selectedModel, time = nowTime()))
-                            lastChangedFiles = event.changedFiles
-                            canRevert = event.canRevert
+                            statusLine = "👁️ সেলফ-চেক রাউন্ড $round: Vision কম্বো ($visionCombo) দেখছে..."
+                            val critique = try {
+                                SelfCheck.critique(
+                                    AgentSession.appContext ?: context, shot, prompt, visionCombo
+                                )
+                            } catch (e: Exception) {
+                                messages.add(AgentMsg("Agent",
+                                    "👁️ সেলফ-চেক ব্যর্থ: ${e.message}",
+                                    combo = visionCombo, time = nowTime(), image = shot.absolutePath))
+                                persist()
+                                break
+                            }
+                            messages.add(AgentMsg("Agent",
+                                "👁️ সেলফ-চেক রাউন্ড $round — Vision কম্বো যা দেখলো:\n\n${critique.text}",
+                                combo = visionCombo, time = nowTime(), image = shot.absolutePath))
                             persist()
+                            if (critique.ok) {
+                                messages.add(AgentMsg("Agent",
+                                    "✅ সেলফ-চেক পাস: নিজে দেখে যাচাই করে ফাইনাল করা হলো (${html.name})।",
+                                    time = nowTime()))
+                                persist()
+                                break
+                            }
+                            if (round == 3) {
+                                messages.add(AgentMsg("Agent",
+                                    "👁️ ৩ রাউন্ড সেলফ-চেক শেষ। উপরের সমস্যাগুলো এখনো থাকলে আমাকে বলো, আবার চেষ্টা করবো।",
+                                    time = nowTime()))
+                                persist()
+                                break
+                            }
+                            statusLine = "🔧 সেলফ-চেক রাউন্ড $round: সমস্যাগুলো ঠিক করছে..."
+                            val fixPrompt = "তুমি যে ${html.name} ফাইলটা বানিয়েছো, সেটা রেন্ডার করে দেখা হয়েছে। " +
+                                "দৃশ্যমান সমস্যাগুলো হলো:\n\n${critique.text}\n\n" +
+                                "এই সমস্যাগুলো ঠিক করো। শুধু ${html.name} ফাইলটাই বদলাও, " +
+                                "বাকি সব ঠিকঠাক অংশ আগের মতোই রাখো। ঠিক করা শেষ হলে সংক্ষেপে বলো কী বদলালে।"
+                            val (fixSuccess, _) = runOnce(fixPrompt, codeCombo, false)
+                            if (!fixSuccess) break
+                            round++
                         }
                     }
                 }
@@ -247,7 +342,7 @@ fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
                 Icon(Icons.Default.SmartToy, contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary)
                 Spacer(Modifier.width(8.dp))
-                Text("OpenCode Agent", style = MaterialTheme.typography.titleLarge,
+                Text("OmniCode Agent", style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold)
             }
             Row {
@@ -262,7 +357,7 @@ fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
                         AgentSession.chatId.value = System.currentTimeMillis().toString()
                         prefs.edit().putString("current_chat_id", AgentSession.chatId.value).apply()
                         messages.clear()
-                        messages.add(AgentMsg("OpenCode Agent", WELCOME))
+                        messages.add(AgentMsg("Agent", WELCOME))
                         lastChangedFiles = emptyList()
                         canRevert = false
                         persist()
@@ -379,6 +474,15 @@ fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
             Text("Checkpoint (git) — রানের আগে সেভ, পরে Revert করা যাবে",
                 style = MaterialTheme.typography.bodySmall)
         }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Switch(checked = selfCheck, onCheckedChange = {
+                selfCheck = it
+                prefs.edit().putBoolean("self_check", it).apply()
+            }, modifier = Modifier.height(32.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("👁️ নিজে দেখে ঠিক করো (সেলফ-চেক) — HTML বানালে স্ক্রিনশট নিয়ে Vision কম্বো দিয়ে যাচাই করে",
+                style = MaterialTheme.typography.bodySmall)
+        }
 
         // ---- Chat ----
         LazyColumn(
@@ -395,7 +499,7 @@ fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
 
             if (streamingText.isNotBlank()) {
                 item {
-                    MessageBubble(AgentMsg("OpenCode Agent", streamingText))
+                    MessageBubble(AgentMsg("Agent", streamingText))
                 }
             }
 
@@ -505,7 +609,7 @@ fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
             Spacer(Modifier.width(8.dp))
             if (isWorking) {
                 FilledIconButton(
-                    onClick = { agentEngine.stopCurrentTask() },
+                    onClick = { AgentSession.stopRequested = true; agentEngine.stopCurrentTask() },
                     colors = IconButtonDefaults.filledIconButtonColors(
                         containerColor = MaterialTheme.colorScheme.error
                     )
@@ -517,7 +621,7 @@ fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
                     onClick = { send(input) },
                     enabled = input.isNotBlank()
                 ) {
-                    Icon(Icons.Default.Send, contentDescription = "Run OpenCode")
+                    Icon(Icons.Default.Send, contentDescription = "Run agent")
                 }
             }
         }
@@ -615,7 +719,7 @@ fun AiAgentScreen(agentEngine: AiCodingAgentEngine) {
                     showRevertConfirm = false
                     scope.launch {
                         val msg = agentEngine.revertLastRun()
-                        messages.add(AgentMsg("OpenCode Agent", msg))
+                        messages.add(AgentMsg("Agent", msg))
                         lastChangedFiles = emptyList()
                         canRevert = false
                         persist()
@@ -667,6 +771,22 @@ private fun MessageBubble(msg: AgentMsg, onEdit: (() -> Unit)? = null) {
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                }
+                if (msg.image.isNotBlank()) {
+                    val bmp = remember(msg.image) {
+                        try { BitmapFactory.decodeFile(msg.image) } catch (_: Exception) { null }
+                    }
+                    if (bmp != null) {
+                        Spacer(Modifier.height(6.dp))
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = "সেলফ-চেক স্ক্রিনশট",
+                            modifier = Modifier.fillMaxWidth()
+                                .heightIn(max = 420.dp)
+                                .clip(RoundedCornerShape(12.dp)),
+                            contentScale = ContentScale.Fit
+                        )
+                    }
                 }
                 Spacer(Modifier.height(4.dp))
                 if (isUser) {
@@ -736,7 +856,7 @@ private fun nowTime(): String =
 private fun loadChat(context: Context, id: String): List<AgentMsg> {
     return try {
         val file = chatFile(context, id)
-        if (!file.exists()) return listOf(AgentMsg("OpenCode Agent", WELCOME))
+        if (!file.exists()) return listOf(AgentMsg("Agent", WELCOME))
         val array = JSONArray(file.readText())
         val list = mutableListOf<AgentMsg>()
         for (i in 0 until array.length()) {
@@ -744,13 +864,14 @@ private fun loadChat(context: Context, id: String): List<AgentMsg> {
             list.add(
                 AgentMsg(
                     obj.optString("role"), obj.optString("content"),
-                    obj.optString("combo"), obj.optString("time")
+                    obj.optString("combo"), obj.optString("time"),
+                    obj.optString("image")
                 )
             )
         }
-        if (list.isEmpty()) listOf(AgentMsg("OpenCode Agent", WELCOME)) else list
+        if (list.isEmpty()) listOf(AgentMsg("Agent", WELCOME)) else list
     } catch (e: Exception) {
-        listOf(AgentMsg("OpenCode Agent", WELCOME))
+        listOf(AgentMsg("Agent", WELCOME))
     }
 }
 
@@ -761,6 +882,7 @@ private fun saveChat(context: Context, id: String, messages: List<AgentMsg>) {
             array.put(
                 JSONObject().put("role", msg.role).put("content", msg.content)
                     .put("combo", msg.combo).put("time", msg.time)
+                    .put("image", msg.image)
             )
         }
         chatFile(context, id).writeText(array.toString())
