@@ -52,7 +52,6 @@ class RuntimeForegroundService : Service() {
         when (intent?.action ?: ACTION_START) {
             ACTION_STOP -> {
                 serviceScope.launch {
-                    runtime.stopOpenCodeServer()
                     runtime.stopOmniRoute()
                     withContext(Dispatchers.Main) {
                         stopForeground(STOP_FOREGROUND_REMOVE)
@@ -75,9 +74,7 @@ class RuntimeForegroundService : Service() {
                             }
                             updateNotification("Starting OmniRoute gateway…")
                             runtime.startOmniRoute()
-                            updateNotification("Starting OpenCode…")
-                            runtime.startOpenCodeServer()
-                            updateNotification("OmniRoute + OpenCode runtime is active")
+                            updateNotification("OmniRoute + Claude Code runtime is active")
                         } catch (e: Exception) {
                             updateNotification("Runtime error: ${e.message ?: "unknown"}")
                             runtime.appendServiceLog("[Foreground Service Error] ${e.message}")
@@ -108,7 +105,7 @@ class RuntimeForegroundService : Service() {
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(CHANNEL_ID, "OmniCode AI Runtime", NotificationManager.IMPORTANCE_LOW)
-            channel.description = "Keeps the local Ubuntu, OmniRoute and OpenCode runtime active while OmniCode AI is in the background."
+            channel.description = "Keeps the local Ubuntu, OmniRoute and Claude Code runtime active while OmniCode AI is in the background."
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
     }
