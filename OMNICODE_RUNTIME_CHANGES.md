@@ -88,3 +88,36 @@ The workflow builds the AI bundle on `ubuntu-24.04-arm` and the APK on `ubuntu-l
 ## Combo loading fixes (5.3.7)
 
 - Combo fetch now tries the saved API key and then no-auth, refetches every time the picker is opened, and shows the actual load error in the picker instead of silently showing only Auto Task Routing.
+
+## Self-check loop — the agent's eyes (5.5.0)
+
+- New `runtime/SelfCheck.kt`: after a Build run that produces/changes an HTML file, the page is rendered in a hidden WebView (390x780) and screenshotted.
+- The screenshot is sent to the user's own `vision` combo (resolved case-insensitively from their dashboard combos, never hardcoded) via OmniRoute `POST /v1/chat/completions` with an image_url data URI. The vision combo replies `VERDICT: OK` or `VERDICT: FIX` plus a concrete Bengali list of visible problems.
+- On FIX, the problem list is fed back to the user's `code` combo to fix the same file, then re-screenshotted and re-checked — up to 3 rounds. Real errors (HTTP code, render failure, missing vision combo) are shown in chat instead of silently pretending it checked.
+- Toggle in the Agent tab: "👁️ নিজে দেখে ঠিক করো (সেলফ-চেক)", on by default, persisted. Each round's screenshot and critique appear in the chat (image path persisted with the message), and Stop ends the loop.
+
+## Claude Code engine (5.6.0)
+
+- The agent engine is now Claude Code CLI instead of OpenCode (user decision:
+  one agent only, bundled at build time like OpenCode was, no on-demand
+  download, no engine choice). It runs through the local OmniRoute gateway
+  (ANTHROPIC_BASE_URL=http://127.0.0.1:20128, saved OmniRoute key as
+  ANTHROPIC_AUTH_TOKEN, routed combo as ANTHROPIC_MODEL) — no Claude API.
+- Headless `claude -p --output-format stream-json --verbose`, prompt via
+  stdin file, Plan mode = --permission-mode plan, Build =
+  bypassPermissions with IS_SANDBOX=1 (guest runs as root),
+  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1, DISABLE_AUTOUPDATER=1.
+  Session continuity via --resume (prefs key claude_session_id).
+  stream-json assistant text/tool_use/tool_result/result events map to the
+  same AgentEvent UI stream; checkpoint/changed-files/revert/auto routing
+  and the 5.5.0 self-check loop are unchanged.
+- Runtime readiness/bundle checks now look for
+  usr/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe; the
+  OpenCode server (:4096) and opencode.json sync are removed. Backup/restore
+  of the OmniRoute setup is unchanged (old opencode.json in old backups is
+  ignored harmlessly).
+- Workflow bundle must install @anthropic-ai/claude-code@2.1.352 instead of
+  opencode-ai (see ~/workspace/claude-code-workflow-change.txt); the arm64
+  native binary arrives via @anthropic-ai/claude-code-linux-arm64 and is
+  deduped like OpenCode was. APK grows (Claude binary ~330-420MB vs
+  OpenCode ~268MB before compression).
