@@ -69,23 +69,23 @@ dependencies {
     implementation("org.json:json:20231013")
 }
 
-// Launcher icon: decode the bundled logo into a generated res dir.
-// Files are written while this script is evaluated, before any task runs,
-// so resource merging always sees them (task-order matching failed before:
-// real task names are mergeDebugResources etc., lowercase).
-val iconResDir = layout.buildDirectory.dir("generated/icon-res").get().asFile
-fun writeLauncherIconFiles() {
+// Launcher icon: decode the bundled logo into the res folders while this
+// script is evaluated, before any task runs, so resource merging always
+// sees the files. No extra source dir and no generation task: AGP rejects
+// unregistered generated res dirs inside the build directory.
+run {
+    val resDir = layout.projectDirectory.dir("src/main/res").asFile
     val b64File = layout.projectDirectory.file("icon_base64.txt").asFile
     val bytes = java.util.Base64.getDecoder()
         .decode(b64File.readText().replace("\\s".toRegex(), ""))
     listOf("hdpi", "xhdpi", "xxhdpi", "xxxhdpi").forEach { density ->
-        val dir = iconResDir.resolve("mipmap-$density").apply { mkdirs() }
+        val dir = resDir.resolve("mipmap-$density").apply { mkdirs() }
         dir.resolve("ic_launcher.png").writeBytes(bytes)
         dir.resolve("ic_launcher_round.png").writeBytes(bytes)
     }
-    iconResDir.resolve("drawable-nodpi").apply { mkdirs() }
+    resDir.resolve("drawable-nodpi").apply { mkdirs() }
         .resolve("ic_launcher_foreground_png.png").writeBytes(bytes)
-    val anyDir = iconResDir.resolve("mipmap-anydpi-v26").apply { mkdirs() }
+    val anyDir = resDir.resolve("mipmap-anydpi-v26").apply { mkdirs() }
     anyDir.resolve("ic_launcher_round.xml").writeText(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
         "<adaptive-icon xmlns:android=\"http://schemas.android.com/apk/res/android\">\n" +
@@ -93,20 +93,4 @@ fun writeLauncherIconFiles() {
         "    <foreground android:drawable=\"@drawable/ic_launcher_foreground\" />\n" +
         "</adaptive-icon>\n"
     )
-}
-writeLauncherIconFiles()
-// Regenerate before resource tasks too, in case a clean wiped the build dir.
-val generateLauncherIcon by tasks.registering {
-    doLast { writeLauncherIconFiles() }
-}
-android.sourceSets.getByName("main") {
-    res.srcDir(iconResDir)
-}
-tasks.configureEach {
-    if ((name.startsWith("merge") || name.startsWith("process") ||
-            name.startsWith("map")) &&
-        (name.contains("Resources") || name.contains("SourceSet"))
-    ) {
-        dependsOn(generateLauncherIcon)
-    }
 }
