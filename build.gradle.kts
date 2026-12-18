@@ -9,7 +9,8 @@ gradle.buildFinished(object : org.gradle.api.Action<org.gradle.BuildResult> {
     override fun execute(result: org.gradle.BuildResult) {
         var failure: Throwable? = result.failure
         while (failure != null) {
-            println("::error::BUILD FAILURE: " + failure.message)
+            println("::error::BUILD FAILURE: " +
+                failure.toString().replace("\n", " | "))
             failure = failure.cause
         }
     }
