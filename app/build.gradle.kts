@@ -69,39 +69,43 @@ dependencies {
     implementation("org.json:json:20231013")
 }
 
-// Launcher icon: decode the bundled logo into a generated res dir at build time.
-val iconResDir = layout.buildDirectory.dir("generated/icon-res")
-val generateLauncherIcon by tasks.registering {
-    val b64File = layout.projectDirectory.file("icon_base64.txt")
-    inputs.file(b64File)
-    outputs.dir(iconResDir)
-    doLast {
-        val bytes = java.util.Base64.getDecoder()
-            .decode(b64File.asFile.readText().replace("\\s".toRegex(), ""))
-        val root = iconResDir.get().asFile
-        listOf("hdpi", "xhdpi", "xxhdpi", "xxxhdpi").forEach { density ->
-            val dir = root.resolve("mipmap-$density").apply { mkdirs() }
-            dir.resolve("ic_launcher.png").writeBytes(bytes)
-            dir.resolve("ic_launcher_round.png").writeBytes(bytes)
-        }
-        root.resolve("drawable-nodpi").apply { mkdirs() }
-            .resolve("ic_launcher_foreground_png.png").writeBytes(bytes)
-        val anyDir = root.resolve("mipmap-anydpi-v26").apply { mkdirs() }
-        anyDir.resolve("ic_launcher_round.xml").writeText(
-            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
-            "<adaptive-icon xmlns:android=\"http://schemas.android.com/apk/res/android\">\n" +
-            "    <background android:drawable=\"@color/ic_launcher_background\" />\n" +
-            "    <foreground android:drawable=\"@drawable/ic_launcher_foreground\" />\n" +
-            "</adaptive-icon>\n"
-        )
+// Launcher icon: decode the bundled logo into a generated res dir.
+// Files are written while this script is evaluated, before any task runs,
+// so resource merging always sees them (task-order matching failed before:
+// real task names are mergeDebugResources etc., lowercase).
+val iconResDir = layout.buildDirectory.dir("generated/icon-res").get().asFile
+fun writeLauncherIconFiles() {
+    val b64File = layout.projectDirectory.file("icon_base64.txt").asFile
+    val bytes = java.util.Base64.getDecoder()
+        .decode(b64File.readText().replace("\\s".toRegex(), ""))
+    listOf("hdpi", "xhdpi", "xxhdpi", "xxxhdpi").forEach { density ->
+        val dir = iconResDir.resolve("mipmap-$density").apply { mkdirs() }
+        dir.resolve("ic_launcher.png").writeBytes(bytes)
+        dir.resolve("ic_launcher_round.png").writeBytes(bytes)
     }
+    iconResDir.resolve("drawable-nodpi").apply { mkdirs() }
+        .resolve("ic_launcher_foreground_png.png").writeBytes(bytes)
+    val anyDir = iconResDir.resolve("mipmap-anydpi-v26").apply { mkdirs() }
+    anyDir.resolve("ic_launcher_round.xml").writeText(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+        "<adaptive-icon xmlns:android=\"http://schemas.android.com/apk/res/android\">\n" +
+        "    <background android:drawable=\"@color/ic_launcher_background\" />\n" +
+        "    <foreground android:drawable=\"@drawable/ic_launcher_foreground\" />\n" +
+        "</adaptive-icon>\n"
+    )
+}
+writeLauncherIconFiles()
+// Regenerate before resource tasks too, in case a clean wiped the build dir.
+val generateLauncherIcon by tasks.registering {
+    doLast { writeLauncherIconFiles() }
 }
 android.sourceSets.getByName("main") {
     res.srcDir(iconResDir)
 }
 tasks.configureEach {
-    if (name.contains("Resources") &&
-        (name.contains("Merge") || name.contains("Process") || name.contains("Map"))
+    if ((name.startsWith("merge") || name.startsWith("process") ||
+            name.startsWith("map")) &&
+        (name.contains("Resources") || name.contains("SourceSet"))
     ) {
         dependsOn(generateLauncherIcon)
     }
