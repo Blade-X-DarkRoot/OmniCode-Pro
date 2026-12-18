@@ -76,8 +76,14 @@ dependencies {
 run {
     val resDir = layout.projectDirectory.dir("src/main/res").asFile
     val b64File = layout.projectDirectory.file("icon_base64.txt").asFile
-    val bytes = java.util.Base64.getDecoder()
-        .decode(b64File.readText().replace("\\s".toRegex(), ""))
+    // Note: plain "java.util.Base64" does not compile here, because in a
+    // Gradle script "java" is the Java plugin extension, not the package.
+    val decoder = Class.forName("java.util.Base64")
+        .getMethod("getDecoder").invoke(null)
+    val bytes = decoder.javaClass
+        .getMethod("decode", String::class.java)
+        .invoke(decoder, b64File.readText().replace("\\s".toRegex(), ""))
+        as ByteArray
     listOf("hdpi", "xhdpi", "xxhdpi", "xxxhdpi").forEach { density ->
         val dir = resDir.resolve("mipmap-$density").apply { mkdirs() }
         dir.resolve("ic_launcher.png").writeBytes(bytes)
