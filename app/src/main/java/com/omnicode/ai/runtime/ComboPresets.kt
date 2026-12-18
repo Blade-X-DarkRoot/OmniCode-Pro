@@ -5,8 +5,8 @@ package com.omnicode.ai.runtime
  *
  * Only the user's own task combos are listed here. Any other combo name
  * (for example "My-Agent-copy") can be typed by hand in the OmniRoute
- * screen's Model ID field; it is then registered in the OpenCode config
- * exactly like the Termux opencode.json setup.
+ * screen's Model ID field; the engine passes it to Claude Code as
+ * ANTHROPIC_MODEL through the OmniRoute gateway.
  */
 object ComboPresets {
 
@@ -24,7 +24,7 @@ object ComboPresets {
         Preset("Auto Task Routing", AUTO_TASK, "তোমার কম্বোগুলো থেকে কাজ বুঝে অটো বেছে নেয়")
     )
 
-    /** Every model id that must exist in the generated OpenCode config. */
+    /** Model ids known to the app (used for combo bookkeeping). */
     fun allModelIds(current: String): List<String> =
         (presets.map { it.modelId } + taskCombos + current).distinct()
             .filter { it.isNotBlank() && it != AUTO_TASK }
