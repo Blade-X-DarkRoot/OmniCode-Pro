@@ -216,11 +216,9 @@ fun AiProvidersScreen(runtime: LinuxRuntimeManager) {
                 )
 
                 Text(
-                    "সেভ করলেই অ্যাপ নিজে opencode.json বানিয়ে দেবে:\n" +
-                        "{ \"provider\": { \"omniroute\": { \"options\": " +
-                        "{ \"baseURL\": \"http://127.0.0.1:20128/v1\", \"apiKey\": \"...\" }, " +
-                        "\"models\": { \"" + model.ifBlank { "code" } + "\": {} } } }, " +
-                        "\"model\": \"omniroute/" + model.ifBlank { "code" } + "\" }",
+                    "এজেন্ট (Claude Code) OmniRoute দিয়েই চলবে — কোনো Claude API লাগবে না:\n" +
+                        "ANTHROPIC_BASE_URL=http://127.0.0.1:20128\n" +
+                        "ANTHROPIC_MODEL=" + model.ifBlank { "code" },
                     style = MaterialTheme.typography.bodySmall
                 )
 
@@ -232,8 +230,7 @@ fun AiProvidersScreen(runtime: LinuxRuntimeManager) {
                             .putString("model", model)
                             .apply()
                         SecureStore.setApiKey(context, apiKey)
-                        runtime.syncOpenCodeConfig()
-                        statusMsg = "সেভ হয়ে গেছে! opencode.json তৈরি হয়েছে — model: omniroute/" + model
+                        statusMsg = "সেভ হয়ে গেছে! এজেন্ট এই কম্বো দিয়েই চলবে: " + model
                     },
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("সেভ করো") }
@@ -283,7 +280,6 @@ fun AiProvidersScreen(runtime: LinuxRuntimeManager) {
                                             (known + created).distinct().joinToString("\n")
                                         ).apply()
                                     SecureStore.setApiKey(context, apiKey)
-                                    runtime.syncOpenCodeConfig()
                                 }
                                 comboBusy = false
                             }
