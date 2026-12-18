@@ -79,7 +79,7 @@ val generateLauncherIcon by tasks.registering {
         val bytes = java.util.Base64.getDecoder()
             .decode(b64File.asFile.readText().replace("\\s".toRegex(), ""))
         val root = iconResDir.get().asFile
-        listOf("mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi").forEach { density ->
+        listOf("hdpi", "xhdpi", "xxhdpi", "xxxhdpi").forEach { density ->
             val dir = root.resolve("mipmap-$density").apply { mkdirs() }
             dir.resolve("ic_launcher.png").writeBytes(bytes)
             dir.resolve("ic_launcher_round.png").writeBytes(bytes)
