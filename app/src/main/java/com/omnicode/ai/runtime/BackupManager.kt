@@ -185,7 +185,6 @@ object BackupManager {
                 .putString("model", manifest.optString("model", "auto/best-coding"))
                 .apply()
             SecureStore.setApiKey(context, manifest.optString("apiKey", ""))
-            runtime.syncOpenCodeConfig()
             runtime.startOmniRoute()
 
             Result(
