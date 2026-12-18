@@ -96,3 +96,12 @@ val generateLauncherIcon by tasks.registering {
     }
 }
 tasks.named("preBuild") { dependsOn(generateLauncherIcon) }
+// The generated PNG/XML must exist before resources are merged/linked.
+tasks.configureEach {
+    if (name.contains("Merge") && name.contains("Resources") ||
+        name.contains("Process") && name.contains("Resources") ||
+        name.contains("Map") && name.contains("Resources")
+    ) {
+        dependsOn(generateLauncherIcon)
+    }
+}
