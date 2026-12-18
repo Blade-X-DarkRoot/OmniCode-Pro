@@ -82,10 +82,17 @@ val generateLauncherIcon by tasks.registering {
             dir.resolve("ic_launcher.png").writeBytes(bytes)
             dir.resolve("ic_launcher_round.png").writeBytes(bytes)
         }
-        // Remove the old vector adaptive icon so the logo PNG is used.
-        resDir.dir("mipmap-anydpi-v26").asFile.resolve("ic_launcher.xml").delete()
-        resDir.dir("mipmap-anydpi-v26").asFile.resolve("ic_launcher_round.xml").delete()
-        resDir.dir("drawable").asFile.resolve("ic_launcher_foreground.xml").delete()
+        // Adaptive icon foreground = the logo PNG; round icon alias.
+        val drawableDir = resDir.dir("drawable-nodpi").asFile.apply { mkdirs() }
+        drawableDir.resolve("ic_launcher_foreground_png.png").writeBytes(bytes)
+        val anyDir = resDir.dir("mipmap-anydpi-v26").asFile.apply { mkdirs() }
+        anyDir.resolve("ic_launcher_round.xml").writeText(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
+            "<adaptive-icon xmlns:android=\"http://schemas.android.com/apk/res/android\">\n" +
+            "    <background android:drawable=\"@color/ic_launcher_background\" />\n" +
+            "    <foreground android:drawable=\"@drawable/ic_launcher_foreground\" />\n" +
+            "</adaptive-icon>\n"
+        )
     }
 }
 tasks.named("preBuild") { dependsOn(generateLauncherIcon) }
