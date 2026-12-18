@@ -69,23 +69,24 @@ dependencies {
     implementation("org.json:json:20231013")
 }
 
-// Launcher icon: decode the bundled logo into mipmap PNGs at build time.
+// Launcher icon: decode the bundled logo into a generated res dir at build time.
+val iconResDir = layout.buildDirectory.dir("generated/icon-res")
 val generateLauncherIcon by tasks.registering {
     val b64File = layout.projectDirectory.file("icon_base64.txt")
-    val resDir = layout.projectDirectory.dir("src/main/res")
     inputs.file(b64File)
+    outputs.dir(iconResDir)
     doLast {
         val bytes = java.util.Base64.getDecoder()
             .decode(b64File.asFile.readText().replace("\\s".toRegex(), ""))
+        val root = iconResDir.get().asFile
         listOf("mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi").forEach { density ->
-            val dir = resDir.dir("mipmap-$density").asFile.apply { mkdirs() }
+            val dir = root.resolve("mipmap-$density").apply { mkdirs() }
             dir.resolve("ic_launcher.png").writeBytes(bytes)
             dir.resolve("ic_launcher_round.png").writeBytes(bytes)
         }
-        // Adaptive icon foreground = the logo PNG; round icon alias.
-        val drawableDir = resDir.dir("drawable-nodpi").asFile.apply { mkdirs() }
-        drawableDir.resolve("ic_launcher_foreground_png.png").writeBytes(bytes)
-        val anyDir = resDir.dir("mipmap-anydpi-v26").asFile.apply { mkdirs() }
+        root.resolve("drawable-nodpi").apply { mkdirs() }
+            .resolve("ic_launcher_foreground_png.png").writeBytes(bytes)
+        val anyDir = root.resolve("mipmap-anydpi-v26").apply { mkdirs() }
         anyDir.resolve("ic_launcher_round.xml").writeText(
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n" +
             "<adaptive-icon xmlns:android=\"http://schemas.android.com/apk/res/android\">\n" +
@@ -95,12 +96,12 @@ val generateLauncherIcon by tasks.registering {
         )
     }
 }
-tasks.named("preBuild") { dependsOn(generateLauncherIcon) }
-// The generated PNG/XML must exist before resources are merged/linked.
+android.sourceSets.getByName("main") {
+    res.srcDir(iconResDir)
+}
 tasks.configureEach {
-    if (name.contains("Merge") && name.contains("Resources") ||
-        name.contains("Process") && name.contains("Resources") ||
-        name.contains("Map") && name.contains("Resources")
+    if (name.contains("Resources") &&
+        (name.contains("Merge") || name.contains("Process") || name.contains("Map"))
     ) {
         dependsOn(generateLauncherIcon)
     }
