@@ -29,6 +29,10 @@ data class CommandResult(
 class LinuxRuntimeManager(private val context: Context) {
 
     companion object {
+        const val CLAUDE_PKG_REL =
+            "usr/lib/node_modules/@anthropic-ai/claude-code/package.json"
+        const val CLAUDE_BIN_REL =
+            "usr/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe"
         const val STABLE_OMNIROUTE_VERSION = "3.8.54"
         const val BUNDLED_NODE_ASSET = "ai_node_bundle.tar.gz"
         const val BUNDLED_CHUNK_PREFIX = "ai_node_bundle.tar.gz.part"
@@ -72,11 +76,10 @@ class LinuxRuntimeManager(private val context: Context) {
 
     /** path = null goes back to the app's private folder. */
     fun setSharedWorkspace(path: String?): String {
-        stopOpenCodeServer()
         if (path == null) {
             workspacePrefs.edit().remove("shared_path").apply()
             appendLog("[Workspace] Using app folder: ${privateWorkspaceDir.absolutePath}")
-            return "App folder is now used. Start OpenCode again."
+            return "App folder is now used. Start the agent again."
         }
         workspacePrefs.edit().putString("shared_path", path).apply()
         try {
@@ -90,7 +93,7 @@ class LinuxRuntimeManager(private val context: Context) {
             appendLog("[Workspace] git config skipped: ${e.message}")
         }
         appendLog("[Workspace] Phone folder selected: $path")
-        return if (hasAllFilesAccess()) "Folder set: $path. Start OpenCode again."
+        return if (hasAllFilesAccess()) "Folder set: $path. Start the agent again."
         else "Folder saved, but allow file access first."
     }
 
@@ -102,7 +105,6 @@ class LinuxRuntimeManager(private val context: Context) {
     private val libAndroidShmem = File(nativeLibDir, "libandroid-shmem.so")
 
     private var omniRouteProcess: Process? = null
-    private var openCodeProcess: Process? = null
 
     @Volatile
     private var isInstalling = false
@@ -126,8 +128,9 @@ class LinuxRuntimeManager(private val context: Context) {
     private val _isOmniRouteRunning = MutableStateFlow(false)
     val isOmniRouteRunning: StateFlow<Boolean> = _isOmniRouteRunning
 
-    private val _isOpenCodeRunning = MutableStateFlow(false)
-    val isOpenCodeRunning: StateFlow<Boolean> = _isOpenCodeRunning
+    /** True when the bundled Claude Code binary is present in the guest. */
+    val isClaudeCodeReady: Boolean
+        get() = File(rootfsDir, CLAUDE_BIN_REL).exists()
 
     init {
         try {
@@ -143,7 +146,7 @@ class LinuxRuntimeManager(private val context: Context) {
             // Ready means the complete bundled stack was verified, not merely that bash exists.
             _isUbuntuReady.value = File(rootfsDir, ".stack_verified_v6").exists() &&
                 File(rootfsDir, "usr/lib/node_modules/omniroute/package.json").exists() &&
-                File(rootfsDir, "usr/lib/node_modules/opencode-ai/package.json").exists()
+                File(rootfsDir, CLAUDE_PKG_REL).exists()
             appendLog("[Native PRoot] Path: ${prootBinary.absolutePath} (Exists: ${prootBinary.exists()}, Read: ${prootBinary.canRead()}, Exec: ${prootBinary.canExecute()}, Size: ${prootBinary.length()})")
             appendLog("[Android Linker] /system/bin/linker64 exists=${File("/system/bin/linker64").exists()} executable=${File("/system/bin/linker64").canExecute()}")
             val guestShells = listOf("bin/sh", "usr/bin/sh", "bin/dash", "usr/bin/dash", "bin/bash", "usr/bin/bash")
@@ -263,10 +266,10 @@ class LinuxRuntimeManager(private val context: Context) {
             val bundleParts = assetList.filter { it.startsWith(BUNDLED_CHUNK_PREFIX) }.sorted()
             val hasLegacyBundle = assetList.contains(BUNDLED_NODE_ASSET)
             if (bundleParts.isEmpty() && !hasLegacyBundle) {
-                appendLog("[Bundle Error] APK is missing its bundled OmniRoute/OpenCode archive parts. Rebuild the APK with the AI bundle workflow.")
+                appendLog("[Bundle Error] APK is missing its bundled OmniRoute/Claude Code archive parts. Rebuild the APK with the AI bundle workflow.")
                 return false
             }
-            updateStatus("Reassembling and extracting bundled OmniRoute ${STABLE_OMNIROUTE_VERSION} + OpenCode...")
+            updateStatus("Reassembling and extracting bundled OmniRoute ${STABLE_OMNIROUTE_VERSION} + Claude Code...")
             val tempBundle = File(tmpDir, BUNDLED_NODE_ASSET)
             FileOutputStream(tempBundle).use { output ->
                 if (bundleParts.isNotEmpty()) {
@@ -286,7 +289,7 @@ class LinuxRuntimeManager(private val context: Context) {
             val usrLibDir = File(rootfsDir, "usr/lib")
             usrLibDir.mkdirs()
             // Remove old copies so stale files do not pile up after an app update.
-            listOf("omniroute", "opencode-ai", "opencode-linux-arm64").forEach {
+            listOf("omniroute", "opencode-ai", "opencode-linux-arm64", "@anthropic-ai").forEach {
                 File(usrLibDir, "node_modules/$it").deleteRecursively()
             }
             extractTarGz(tempBundle, usrLibDir)
@@ -296,7 +299,7 @@ class LinuxRuntimeManager(private val context: Context) {
             binDir.mkdirs()
             val binLinks = listOf(
                 "omniroute" to "../lib/node_modules/omniroute/bin/omniroute.mjs",
-                "opencode" to "../lib/node_modules/opencode-ai/bin/opencode.exe"
+                "claude" to "../lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe"
             )
             for ((binName, relTarget) in binLinks) {
                 val targetFile = File(rootfsDir, "usr/lib/" + relTarget.removePrefix("../lib/"))
@@ -307,7 +310,7 @@ class LinuxRuntimeManager(private val context: Context) {
                     val p = Runtime.getRuntime().exec(arrayOf("ln", "-sf", relTarget, linkFile.absolutePath))
                     if (p.waitFor() != 0 || !linkFile.exists()) {
                         val executablePath = "/usr/lib/${relTarget.removePrefix("../lib/")}"
-                        val launcher = if (binName == "opencode") "exec \"$executablePath\" \"$@\"" else "exec node \"$executablePath\" \"$@\""
+                        val launcher = if (binName == "claude") "exec \"$executablePath\" \"$@\"" else "exec node \"$executablePath\" \"$@\""
                         linkFile.writeText("#!/usr/bin/env bash\n$launcher\n")
                         linkFile.setExecutable(true, false)
                     }
@@ -315,13 +318,13 @@ class LinuxRuntimeManager(private val context: Context) {
             }
             val omniPkg = File(rootfsDir, "usr/lib/node_modules/omniroute/package.json")
             val omniCli = File(rootfsDir, "usr/lib/node_modules/omniroute/bin/omniroute.mjs")
-            val openCodePkg = File(rootfsDir, "usr/lib/node_modules/opencode-ai/package.json")
-            val openCodeCli = File(rootfsDir, "usr/lib/node_modules/opencode-ai/bin/opencode.exe")
-            if (!omniPkg.exists() || !omniCli.exists() || !openCodePkg.exists() || !openCodeCli.exists()) {
-                appendLog("[Bundle Error] Required OmniRoute/OpenCode package files missing after extraction.")
+            val claudePkg = File(rootfsDir, CLAUDE_PKG_REL)
+            val claudeCli = File(rootfsDir, CLAUDE_BIN_REL)
+            if (!omniPkg.exists() || !omniCli.exists() || !claudePkg.exists() || !claudeCli.exists()) {
+                appendLog("[Bundle Error] Required OmniRoute/Claude Code package files missing after extraction.")
                 return false
             }
-            appendLog("[Bundle] Pre-bundled OmniRoute ${STABLE_OMNIROUTE_VERSION} & OpenCode package extracted.")
+            appendLog("[Bundle] Pre-bundled OmniRoute ${STABLE_OMNIROUTE_VERSION} & Claude Code package extracted.")
             true
         } catch (e: Exception) {
             appendLog("[Bundle Warning] ${e.message}")
@@ -344,7 +347,7 @@ class LinuxRuntimeManager(private val context: Context) {
             val installId = context.packageManager.getPackageInfo(context.packageName, 0).lastUpdateTime.toString()
             if (stackMarker.exists() && stackMarker.readText() == installId &&
                 File(rootfsDir, "usr/lib/node_modules/omniroute/bin/omniroute.mjs").exists() &&
-                File(rootfsDir, "usr/lib/node_modules/opencode-ai/bin/opencode.exe").exists()
+                File(rootfsDir, CLAUDE_BIN_REL).exists()
             ) {
                 _isUbuntuReady.value = true
                 updateStatus("Runtime already installed. Starting...")
@@ -412,16 +415,16 @@ class LinuxRuntimeManager(private val context: Context) {
 
             val extractedBundle = extractBundledNodePackagesIfAvailable()
             if (!extractedBundle) {
-                updateStatus("FATAL: OmniRoute/OpenCode were not bundled in this APK. Rebuild the APK; no in-app npm install fallback is allowed.")
+                updateStatus("FATAL: OmniRoute/Claude Code were not bundled in this APK. Rebuild the APK; no in-app npm install fallback is allowed.")
                 return@withContext false
             }
 
             val verifyCmd = """
                 set -e
-                chmod -R +x /usr/lib/node_modules/.bin /usr/bin/omniroute /usr/bin/opencode 2>/dev/null || true
+                chmod -R +x /usr/lib/node_modules/.bin /usr/bin/omniroute /usr/bin/claude 2>/dev/null || true
                 node -e "const o=require('/usr/lib/node_modules/omniroute/package.json'); if(o.version!=='${STABLE_OMNIROUTE_VERSION}') process.exit(7); console.log('OmniRoute',o.version)"
                 omniroute --version
-                opencode --version
+                claude --version
                 echo "VERIFIED_OK"
             """.trimIndent()
 
@@ -431,10 +434,9 @@ class LinuxRuntimeManager(private val context: Context) {
                 return@withContext false
             }
 
-            syncOpenCodeConfig()
             stackMarker.writeText(installId)
             _isUbuntuReady.value = true
-            updateStatus("SUCCESS: Ubuntu + Node.js 22 + Pre-Bundled OmniRoute ${STABLE_OMNIROUTE_VERSION} + OpenCode Ready!")
+            updateStatus("SUCCESS: Ubuntu + Node.js 22 + Pre-Bundled OmniRoute ${STABLE_OMNIROUTE_VERSION} + Claude Code Ready!")
             return@withContext true
         } catch (e: Exception) {
             updateStatus("Setup Exception: ${e.message ?: "Unknown error"}")
@@ -471,65 +473,6 @@ class LinuxRuntimeManager(private val context: Context) {
             shellFile.setReadable(true, false)
             shellFile.setExecutable(true, false)
             appendLog("[RootFS Extract] Shell candidate selected: /$foundShell (${shellFile.length()} bytes)")
-        }
-    }
-
-    fun syncOpenCodeConfig() {
-        try {
-            val prefs = context.getSharedPreferences("omnicode_keys", Context.MODE_PRIVATE)
-            val useLocalOmniRoute = prefs.getBoolean("use_omniroute", true)
-            val baseUrl = if (useLocalOmniRoute) {
-                "http://127.0.0.1:20128/v1"
-            } else {
-                prefs.getString("custom_endpoint", "https://openrouter.ai/api/v1")!!
-                    .removeSuffix("/chat/completions")
-            }
-            val apiKey = SecureStore.getApiKey(context).ifBlank { "sk_omniroute" }
-            val rawModel = prefs.getString("model", "").orEmpty()
-            // Auto task routing is resolved per run by the engine against
-            // the user's own combos; the config default is the last combo
-            // the user picked/created in the app (never hardcoded).
-            val model = when {
-                rawModel.isNotBlank() && rawModel != ComboPresets.AUTO_TASK -> rawModel
-                else -> prefs.getString("last_combo", "").orEmpty().ifBlank { "auto" }
-            }
-
-            val configJson = JSONObject().apply {
-                put("\$schema", "https://opencode.ai/config.json")
-                put("model", "omniroute/$model")
-                put("small_model", "omniroute/$model")
-                put("provider", JSONObject().apply {
-                    put("omniroute", JSONObject().apply {
-                        put("npm", "@ai-sdk/openai-compatible")
-                        put("name", "OmniRoute")
-                        put("options", JSONObject().apply {
-                            put("baseURL", baseUrl)
-                            put("apiKey", apiKey)
-                        })
-                        put("models", JSONObject().apply {
-                            // Register every preset combo/model so the Agent
-                            // screen can switch models per run with -m.
-                            // Register the user's own combos (learned from
-                            // OmniRoute) so OpenCode can call any of them
-                            // by name, plus the current model.
-                            val knownCombos = prefs.getString("known_combos", "")
-                                .orEmpty().split("\n").map { it.trim() }
-                                .filter { it.isNotEmpty() }
-                            (knownCombos + ComboPresets.allModelIds(model))
-                                .distinct().forEach { id ->
-                                put(id, JSONObject().put("name", id))
-                            }
-                        })
-                    })
-                })
-            }
-
-            val openCodeConfigDir = File(rootfsDir, "root/.config/opencode")
-            openCodeConfigDir.mkdirs()
-            File(openCodeConfigDir, "opencode.json").writeText(configJson.toString(2))
-            appendLog("[OpenCode Config] Synced -> Provider: ${baseUrl} | Model: ${model}")
-        } catch (e: Exception) {
-            appendLog("[OpenCode Config Error] ${e.message}")
         }
     }
 
@@ -604,64 +547,6 @@ class LinuxRuntimeManager(private val context: Context) {
         omniRouteProcess = null
         _isOmniRouteRunning.value = false
         appendLog("[OmniRoute] Stopped.")
-    }
-
-    suspend fun startOpenCodeServer() = withContext(Dispatchers.IO) {
-        if (_isOpenCodeRunning.value && isPortOpen("127.0.0.1", 4096)) return@withContext
-        if (!File(rootfsDir, ".stack_verified_v6").exists()) {
-            appendLog("[OpenCode] Runtime stack not verified. Start background runtime setup first.")
-            return@withContext
-        }
-        syncOpenCodeConfig()
-        appendLog("[OpenCode] Starting OpenCode Server on :4096...")
-        runtimeScope.launch {
-            try {
-                val startCmd = """
-                    if [ -x /usr/bin/opencode ]; then
-                        /usr/bin/opencode serve --port 4096
-                    elif [ -x /usr/lib/node_modules/opencode-ai/bin/opencode.exe ]; then
-                        /usr/lib/node_modules/opencode-ai/bin/opencode.exe serve --port 4096
-                    else
-                        echo "FATAL: Bundled OpenCode missing; reinstall/update the app bundle."
-                        exit 127
-                    fi
-                """.trimIndent()
-                val pb = ProcessBuilder(buildProotCommand(startCmd))
-                setupProotEnv(pb)
-                pb.redirectErrorStream(true)
-                openCodeProcess = pb.start()
-                streamOutput(openCodeProcess!!, "[OpenCode]")
-            } catch (e: Exception) {
-                appendLog("[OpenCode Error] ${e.message}")
-                _isOpenCodeRunning.value = false
-            }
-        }
-        repeat(40) {
-            delay(500)
-            if (isPortOpen("127.0.0.1", 4096)) {
-                _isOpenCodeRunning.value = true
-                appendLog("[OpenCode] Server is ready at http://127.0.0.1:4096")
-                return@withContext
-            }
-            if (openCodeProcess?.isAlive == false) {
-                _isOpenCodeRunning.value = false
-                appendLog("[OpenCode] Process exited before port 4096 became ready.")
-                return@withContext
-            }
-        }
-        _isOpenCodeRunning.value = false
-        appendLog("[OpenCode] Startup timeout: port 4096 did not become ready within 20 seconds.")
-    }
-
-    fun stopOpenCodeServer() {
-        try {
-            openCodeProcess?.destroy()
-            if (openCodeProcess?.isAlive == true) openCodeProcess?.destroyForcibly()
-        } catch (_: Exception) {
-        }
-        openCodeProcess = null
-        _isOpenCodeRunning.value = false
-        appendLog("[OpenCode] Stopped.")
     }
 
     fun clearTerminalLogs() {
