@@ -17,20 +17,21 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Pre-Bundle OmniRoute and OpenCode (ARM64)
+      - name: Pre-Bundle OmniRoute and Claude Code (ARM64)
         shell: bash
         run: |
           set -euo pipefail
           BUNDLE="/tmp/ai_bundle_prefix"
           mkdir -p "$BUNDLE" /tmp/parts
-          npm install --prefix "$BUNDLE" omniroute@3.8.54 opencode-ai@1.19.6 --no-audit --no-fund --legacy-peer-deps
-          test -f "$BUNDLE/node_modules/opencode-linux-arm64/package.json"
-          "$BUNDLE/node_modules/.bin/opencode" --version
-          # The OpenCode binary now exists twice; keep only one copy
-          rm -rf "$BUNDLE/node_modules/opencode-linux-arm64"
+          npm install --prefix "$BUNDLE" omniroute@3.8.54 @anthropic-ai/claude-code@2.1.352 --no-audit --no-fund --legacy-peer-deps
+          test -f "$BUNDLE/node_modules/@anthropic-ai/claude-code-linux-arm64/package.json"
+          "$BUNDLE/node_modules/.bin/claude" --version
+          # The Claude Code native binary now exists twice (postinstall copies
+          # it into claude-code/bin/claude.exe); keep only one copy
+          rm -rf "$BUNDLE/node_modules/@anthropic-ai/claude-code-linux-arm64"
           # Source maps and type files are not needed to run
           find "$BUNDLE/node_modules" -type f \( -name '*.map' -o -name '*.d.ts' \) -delete
-          "$BUNDLE/node_modules/.bin/opencode" --version
+          "$BUNDLE/node_modules/.bin/claude" --version
           "$BUNDLE/node_modules/.bin/omniroute" --version
           du -sh "$BUNDLE/node_modules"
           # --hard-dereference: the app's extractor cannot read hard links
@@ -154,7 +155,7 @@ jobs:
           unzip -l "$APK" | grep 'ai_node_bundle.tar.gz.part'
           PART_COUNT="$(find app/src/main/assets -maxdepth 1 -type f -name 'ai_node_bundle.tar.gz.part[0-9][0-9]' | wc -l)"
           test "$PART_COUNT" -gt 0 || { echo "FATAL: bundle split parts missing or incorrectly named"; exit 1; }
-          echo "Verified $PART_COUNT correctly named OmniRoute/OpenCode bundle parts."
+          echo "Verified $PART_COUNT correctly named OmniRoute/Claude Code bundle parts."
           ls -lh "$APK"
 
       - name: Upload OmniCode AI APK
