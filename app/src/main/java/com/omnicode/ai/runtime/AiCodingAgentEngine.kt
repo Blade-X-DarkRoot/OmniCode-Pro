@@ -23,11 +23,13 @@ sealed interface AgentEvent {
 enum class AgentMode { BUILD, PLAN }
 
 /**
- * Runs the real OpenCode CLI inside the Ubuntu runtime and streams its
- * structured JSON events (`opencode run --format json`) to the UI:
- * live tool calls, assistant text as it arrives, session continuity across
- * messages, Plan/Build modes, per-run model (combo) selection, a git
- * checkpoint before each run, and a changed-files list with one-tap revert.
+ * Runs the Claude Code CLI inside the Ubuntu runtime, pointed at the
+ * local OmniRoute gateway (ANTHROPIC_BASE_URL) so the user's own free
+ * combos answer — no Claude API is used. Streams stream-json events
+ * (`claude -p --output-format stream-json --verbose`) to the UI: live
+ * tool calls, assistant text, session continuity via --resume,
+ * Plan/Build permission modes, per-run combo selection, a git
+ * checkpoint before each run, and a changed-files list with revert.
  */
 class AiCodingAgentEngine(
     private val context: Context,
@@ -56,7 +58,7 @@ class AiCodingAgentEngine(
     /** Real phone folder the agent works in (mounted as /workspace in Ubuntu). */
     fun workspaceDisplayPath(): String = runtime.workspaceDir.absolutePath
 
-    /** True when a previous OpenCode session exists to continue. */
+    /** True when a previous Claude Code session exists to continue. */
     fun hasSession(): Boolean = !prefs.getString(SESSION_KEY, null).isNullOrBlank()
 
     /** Starts a fresh conversation; the next run will not reuse the old session. */
@@ -87,7 +89,7 @@ class AiCodingAgentEngine(
             emit(
                 AgentEvent.Finished(
                     false,
-                    "Runtime Error: অনুগ্রহ করে প্রথমে Home বা Runtime স্ক্রিন থেকে Ubuntu + OmniRoute + OpenCode ইনস্টল করুন।",
+                    "Runtime Error: অনুগ্রহ করে প্রথমে Home বা Runtime স্ক্রিন থেকে Ubuntu + OmniRoute + Claude Code ইনস্টল করুন।",
                     emptyList(), false
                 )
             )
@@ -100,10 +102,8 @@ class AiCodingAgentEngine(
             runtime.startOmniRoute()
         }
 
-        // ২. OpenCode কনফিগারেশন সর্বশেষ মডেল ও API Key অনুযায়ী সিঙ্ক করা
-        runtime.syncOpenCodeConfig()
 
-        // ৩. Checkpoint: git repo হলে রানের আগের অবস্থা commit করে রাখা,
+        // ২. Checkpoint: git repo হলে রানের আগের অবস্থা commit করে রাখা,
         //    যাতে পরে এক ট্যাপে সব বদল ফিরিয়ে নেওয়া যায়।
         var isGitRepo = false
         if (checkpoint && mode == AgentMode.BUILD) {
@@ -122,7 +122,7 @@ class AiCodingAgentEngine(
             }
         }
 
-        // ৪. প্রম্পট ফাইল দিয়ে পাঠানো — শেল কোটিংয়ের ঝামেলা নেই,
+        // ৩. প্রম্পট ফাইল দিয়ে পাঠানো — শেল কোটিংয়ের ঝামেলা নেই,
         //    বড় প্রম্পট, বাংলা, কোড, কোটেশন সব নিরাপদ।
         val promptPath = runtime.writeGuestTmpFile("omnicode_prompt.txt", userPrompt)
 
@@ -134,22 +134,52 @@ class AiCodingAgentEngine(
         } else modelOverride
         val safeModel = routedModel?.filter { it.isLetterOrDigit() || it in "/._-:" }
             ?.takeIf { it.isNotBlank() }
-        val args = StringBuilder("opencode run --format json")
-        if (mode == AgentMode.PLAN) args.append(" --agent plan")
-        if (safeModel != null) args.append(" -m 'omniroute/$safeModel'")
-        if (sessionId != null) args.append(" --session '$sessionId'")
-        args.append(" \"\$(cat $promptPath)\"")
+        val safeSession = sessionId?.filter { it.isLetterOrDigit() || it in "-_" }
+            ?.takeIf { it.isNotBlank() }
+        // Claude Code talks to OmniRoute as if it were the Anthropic API:
+        // base URL without /v1 (Claude appends /v1/messages), the saved
+        // OmniRoute key as auth token, and the routed combo as the model.
+        val baseUrl = if (prefs.getBoolean("use_omniroute", true)) {
+            "http://127.0.0.1:20128"
+        } else {
+            prefs.getString("custom_endpoint", "http://127.0.0.1:20128").orEmpty()
+                .removeSuffix("/v1").removeSuffix("/")
+        }
+        val authToken = SecureStore.getApiKey(context).ifBlank { "sk_omniroute" }
+            .replace("'", "")
+        val env = StringBuilder()
+        env.append("ANTHROPIC_BASE_URL='$baseUrl' ")
+        env.append("ANTHROPIC_AUTH_TOKEN='$authToken' ")
+        if (safeModel != null) {
+            env.append("ANTHROPIC_MODEL='$safeModel' ")
+            env.append("ANTHROPIC_SMALL_FAST_MODEL='$safeModel' ")
+        }
+        // Guest runs as root: bypassPermissions needs IS_SANDBOX=1.
+        // No telemetry/update phone-home from inside the bundle.
+        env.append("IS_SANDBOX=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1 ")
+        val args = StringBuilder(env.toString())
+        args.append("claude -p --output-format stream-json --verbose")
+        args.append(
+            if (mode == AgentMode.PLAN) " --permission-mode plan"
+            else " --permission-mode bypassPermissions"
+        )
+        if (safeModel != null) args.append(" --model '$safeModel'")
+        if (safeSession != null) args.append(" --resume '$safeSession'")
+        args.append(" < $promptPath")
 
         emit(
             AgentEvent.Status(
-                (if (mode == AgentMode.PLAN) "Plan মোডে ভাবছে..." else "OpenCode এজেন্ট কাজ করছে...") +
+                (if (mode == AgentMode.PLAN) "Plan মোডে ভাবছে..." else "Claude Code এজেন্ট কাজ করছে...") +
                     (safeModel?.let { " (কম্বো: $it)" } ?: "")
             )
         )
 
-        val textParts = linkedMapOf<String, String>()
+        val textBlocks = mutableListOf<String>()
+        var resultText = ""
         var sawJson = false
         var errorText: String? = null
+        var lastToolName = ""
+        var lastToolDetail = ""
         val rawTail = StringBuilder()
 
         val result = runtime.executeInUbuntu(
@@ -168,45 +198,76 @@ class AiCodingAgentEngine(
                     if (json != null) {
                         sawJson = true
 
-                        // Session id মনে রাখা, যাতে পরের মেসেজে একই কথোপকথন চলতে থাকে
-                        json.optString("sessionID").takeIf { it.isNotBlank() }?.let { id ->
+                        // Session id মনে রাখা, যাতে পরের মেসেজে --resume দিয়ে
+                        // একই কথোপকথন চলতে থাকে
+                        json.optString("session_id").takeIf { it.isNotBlank() }?.let { id ->
                             if (id != prefs.getString(SESSION_KEY, null)) {
                                 prefs.edit().putString(SESSION_KEY, id).apply()
                             }
                         }
 
-                        val part = json.optJSONObject("part")
                         when (json.optString("type")) {
-                            "text" -> {
-                                val text = part?.optString("text").orEmpty()
-                                if (text.isNotBlank()) {
-                                    val partId = part?.optString("id")?.takeIf { it.isNotBlank() }
-                                        ?: "part-${textParts.size}"
-                                    textParts[partId] = text
-                                    val joined = textParts.values.joinToString("\n\n")
-                                    runBlocking(Dispatchers.Main) {
-                                        onEvent(AgentEvent.AssistantText(joined))
+                            "assistant" -> {
+                                val content = json.optJSONObject("message")
+                                    ?.optJSONArray("content")
+                                if (content != null) {
+                                    for (i in 0 until content.length()) {
+                                        val block = content.optJSONObject(i) ?: continue
+                                        when (block.optString("type")) {
+                                            "text" -> {
+                                                val text = block.optString("text")
+                                                if (text.isNotBlank()) {
+                                                    textBlocks.add(text)
+                                                    val joined = textBlocks.joinToString("\n\n")
+                                                    runBlocking(Dispatchers.Main) {
+                                                        onEvent(AgentEvent.AssistantText(joined))
+                                                    }
+                                                }
+                                            }
+                                            "tool_use" -> {
+                                                lastToolName = block.optString("name")
+                                                    .ifBlank { "tool" }
+                                                lastToolDetail = toolDetail(
+                                                    block.optJSONObject("input")
+                                                )
+                                                val name = lastToolName
+                                                val detail = lastToolDetail
+                                                runBlocking(Dispatchers.Main) {
+                                                    onEvent(AgentEvent.Tool(name, detail, false))
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
-                            "tool_use" -> {
-                                val tool = part?.optString("tool")?.takeIf { it.isNotBlank() } ?: "tool"
-                                val state = part?.optJSONObject("state")
-                                val status = state?.optString("status").orEmpty()
-                                runBlocking(Dispatchers.Main) {
-                                    onEvent(
-                                        AgentEvent.Tool(
-                                            name = tool,
-                                            detail = toolDetail(state),
-                                            finished = status == "completed" || status == "error"
-                                        )
-                                    )
+                            "user" -> {
+                                // tool_result: the last tool call finished.
+                                val content = json.optJSONObject("message")
+                                    ?.optJSONArray("content")
+                                var hasToolResult = false
+                                if (content != null) {
+                                    for (i in 0 until content.length()) {
+                                        if (content.optJSONObject(i)
+                                                ?.optString("type") == "tool_result"
+                                        ) hasToolResult = true
+                                    }
+                                }
+                                if (hasToolResult && lastToolName.isNotBlank()) {
+                                    val name = lastToolName
+                                    val detail = lastToolDetail
+                                    runBlocking(Dispatchers.Main) {
+                                        onEvent(AgentEvent.Tool(name, detail, true))
+                                    }
                                 }
                             }
-                            "error" -> {
-                                errorText = json.optJSONObject("error")?.optString("message")
-                                    ?.takeIf { it.isNotBlank() }
-                                    ?: json.optString("error").takeIf { it.isNotBlank() }
+                            "result" -> {
+                                resultText = json.optString("result")
+                                val subtype = json.optString("subtype")
+                                if (json.optBoolean("is_error") ||
+                                    subtype.startsWith("error")
+                                ) {
+                                    errorText = resultText.ifBlank { subtype }
+                                }
                             }
                         }
                     }
@@ -214,7 +275,7 @@ class AiCodingAgentEngine(
             }
         )
 
-        // ৫. কোন ফাইল বদলালো তা বের করা
+        // ৪. কোন ফাইল বদলালো তা বের করা
         var changedFiles: List<String> = emptyList()
         if (isGitRepo) {
             val status = runtime.executeInUbuntu("$GIT status --porcelain 2>/dev/null")
@@ -227,16 +288,16 @@ class AiCodingAgentEngine(
             }
         }
 
-        val finalText = textParts.values.joinToString("\n\n").trim()
+        val finalText = resultText.ifBlank { textBlocks.joinToString("\n\n") }.trim()
         val summary = when {
             stoppedByUser -> "⏹️ কাজটি থামানো হয়েছে।"
             errorText != null -> "⚠️ $errorText"
             finalText.isNotBlank() -> finalText
             !sawJson && result.output.isNotBlank() ->
-                // Older OpenCode without JSON events: show raw output.
+                // No JSON events (CLI failed before streaming): raw output.
                 result.output.trim().takeLast(4000)
             result.isSuccess -> "✅ কাজ সম্পন্ন হয়েছে।"
-            else -> "⚠️ OpenCode Exit Code (${result.exitCode}):\n" +
+            else -> "⚠️ Claude Code Exit Code (${result.exitCode}):\n" +
                 rawTail.toString().trim().takeLast(2000)
         }
 
@@ -296,18 +357,19 @@ class AiCodingAgentEngine(
         return resolve("code")
     }
 
-    private fun toolDetail(state: JSONObject?): String {
-        if (state == null) return ""
-        state.optString("title").takeIf { it.isNotBlank() }?.let { return it.take(90) }
-        val input = state.optJSONObject("input") ?: return ""
-        for (key in listOf("command", "filePath", "path", "pattern", "description", "query", "url")) {
+    private fun toolDetail(input: JSONObject?): String {
+        if (input == null) return ""
+        for (key in listOf(
+            "command", "file_path", "path", "pattern", "description",
+            "query", "url", "prompt"
+        )) {
             input.optString(key).takeIf { it.isNotBlank() }?.let { return it.take(90) }
         }
         return ""
     }
 
     companion object {
-        private const val SESSION_KEY = "opencode_session_id"
+        private const val SESSION_KEY = "claude_session_id"
         private const val GIT = "git -c safe.directory=/workspace"
     }
 }
